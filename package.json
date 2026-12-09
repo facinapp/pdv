@@ -1,53 +1,23 @@
 {
-  "name": "finopenpos",
+  "name": "@facinapp/pdv",
+  "version": "1.0.0",
   "private": true,
-  "workspaces": {
-    "packages": [
-      "apps/*",
-      "packages/*"
-    ],
-    "catalog": {
-      "dotenv": "^17.2.2",
-      "zod": "^4.3.6",
-      "lucide-react": "^0.575.0",
-      "next": "^16.1.6",
-      "next-themes": "^0.4.6",
-      "react": "^19.2.4",
-      "react-dom": "^19.2.4",
-      "sonner": "^2.0.7",
-      "@trpc/server": "^11.10.0",
-      "@trpc/client": "^11.10.0",
-      "better-auth": "^1.4.20",
-      "@types/react": "^19.2.14",
-      "@types/react-dom": "^19.2.3",
-      "tailwindcss": "^4.2.1"
-    }
-  },
   "type": "module",
   "scripts": {
-    "dev": "turbo dev",
-    "build": "turbo build",
-    "check-types": "turbo check-types",
-    "dev:web": "turbo -F web dev",
-    "dev:docs": "turbo -F docs dev",
-		"dev:www": "turbo -F @finopenpos/www dev",
-    "db:push": "turbo -F @finopenpos/db db:push",
-    "db:studio": "turbo -F @finopenpos/db db:studio",
-    "db:generate": "turbo -F @finopenpos/db db:generate",
-    "db:migrate": "turbo -F @finopenpos/db db:migrate",
-    "check": "biome check --write ."
+    "build": "vite build",
+    "dev": "vite",
+    "test": "node --experimental-strip-types --test 'src/**/*.test.ts'"
   },
   "dependencies": {
-    "@finopenpos/env": "workspace:*",
-    "dotenv": "catalog:",
-    "zod": "catalog:"
+    "hono": "^4.6.0",
+    "preact": "^10.25.0",
+    "tailwindcss": "^4.2.2"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.2.0",
-    "@finopenpos/config": "workspace:*",
-    "@types/node": "^22.13.14",
-    "turbo": "^2.8.12",
-    "typescript": "^5"
-  },
-  "packageManager": "bun@1.3.5"
+    "@preact/preset-vite": "^2.9.0",
+    "@tailwindcss/vite": "^4.2.2",
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0",
+    "wrangler": "^4.0.0"
+  }
 }

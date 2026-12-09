@@ -1,0 +1,18 @@
+import { render } from "preact";
+import { App } from "./app";
+import { Landing } from "./public/landing";
+import { Vitrine } from "./public/vitrine";
+import "./styles.css";
+
+// Superfícies:
+//   /          landing do PDV
+//   /p/<slug>  cardápio público da loja
+//   /painel*   painel do dono (PIN na primeira entrada; modo piloto aberto)
+const path = window.location.pathname;
+if (path.startsWith("/p/")) {
+  render(<Vitrine />, document.getElementById("app")!);
+} else if (path === "/" || path === "") {
+  render(<Landing />, document.getElementById("app")!);
+} else {
+  render(<App />, document.getElementById("app")!);
+}

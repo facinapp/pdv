@@ -1,0 +1,372 @@
+/**
+ * Rotas do dono — PIN, PDV, pedidos, produtos, clientes, caixa.
+ */
+import { Hono } from "hono";
+import { get, query, run } from "../db.ts";
+import { tenantId } from "../lib/tenancy.ts";
+import {
+  requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin,
+  ownerHasPin, accessConfigured,
+} from "../lib/auth.ts";
+import { getSettings } from "../lib/settings.ts";
+import { criarVenda, cancelarVenda } from "../lib/vendas.ts";
+import { atualizarStatusPedido, getPedido, listPedidos } from "../lib/pedidos.ts";
+import { caixaDoDia, registrarMovimento, resumoDoDia } from "../lib/caixa.ts";
+import { produtosEstoqueBaixo } from "../lib/estoque.ts";
+import { carregarPedidoFila, gerarFilaParaPedido, cancelarFilaPendente } from "../lib/lembretes.ts";
+import { buildPixPayload } from "../lib/pix.ts";
+import { ensureSeeded } from "../seed.ts";
+import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
+
+export const ownerRoutes = new Hono();
+
+function todayISO(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+async function guard(c: Parameters<typeof requireOwner>[0]) {
+  return (await requireOwner(c)) !== null;
+}
+
+/* ---------- PIN ---------- */
+
+ownerRoutes.post("/api/owner/setup", async (c) => {
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const result = await setupOwnerPin(c, tenant, String(body?.pin ?? ""));
+  if (!result.ok) {
+    const status = result.error?.includes("já criado") ? 409 : 400;
+    return c.json({ error: result.error }, status);
+  }
+  return c.json({ ok: true });
+});
+
+ownerRoutes.post("/api/owner/login", async (c) => {
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
+  if (!result.ok) return c.json({ error: result.error }, 401);
+  return c.json({ ok: true, token: result.token, tenant });
+});
+
+ownerRoutes.get("/api/owner/status", async (c) => {
+  const tenant = tenantId(c);
+  const hasPin = await ownerHasPin(c, tenant);
+  return c.json({ tenant, hasPin, accessConfigured: accessConfigured(c) });
+});
+
+ownerRoutes.get("/api/owner/me", async (c) => {
+  const owner = await requireOwnerStrict(c);
+  if (!owner) return c.json({ error: "Login necessário." }, 401);
+  return c.json({ tenant: owner.tenant, email: owner.email ?? null, iss: owner.iss ?? null });
+});
+
+/* ---------- Resumo e caixa ---------- */
+
+ownerRoutes.get("/api/owner/resumo", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const data = c.req.query("data") ?? todayISO();
+  const resumo = await resumoDoDia(tenant, data);
+  const settings = await getSettings(tenant);
+  return c.json({
+    ...resumo,
+    shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "PDV Piloto",
+  });
+});
+
+ownerRoutes.get("/api/owner/caixa", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const data = c.req.query("data") ?? todayISO();
+  return c.json(await caixaDoDia(tenant, data));
+});
+
+ownerRoutes.post("/api/owner/caixa", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as {
+    tipo?: string; valor?: number; forma_pagamento?: string; descricao?: string; data?: string;
+  } | null;
+  if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const result = await registrarMovimento(tenant, {
+    data: body.data ?? todayISO(),
+    tipo: body.tipo === "saida" ? "saida" : "entrada",
+    valor: Number(body.valor ?? 0),
+    forma_pagamento: String(body.forma_pagamento ?? "dinheiro"),
+    descricao: String(body.descricao ?? ""),
+  });
+  if (!result.ok) return c.json({ error: result.error }, 400);
+  return c.json({ ok: true, id: result.id }, 201);
+});
+
+/* ---------- Vendas (PDV) ---------- */
+
+ownerRoutes.get("/api/owner/vendas", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const data = c.req.query("data");
+  let rows;
+  if (data) {
+    rows = await query(
+      `SELECT v.*, c.name as cliente_name, c.phone as cliente_phone
+       FROM vendas v LEFT JOIN clientes c ON c.id = v.cliente_id
+       WHERE v.tenant_id = ? AND substr(v.created_at, 1, 10) = ?
+       ORDER BY v.created_at DESC`,
+      [tenant, data],
+    );
+  } else {
+    rows = await query(
+      `SELECT v.*, c.name as cliente_name, c.phone as cliente_phone
+       FROM vendas v LEFT JOIN clientes c ON c.id = v.cliente_id
+       WHERE v.tenant_id = ? ORDER BY v.created_at DESC LIMIT 200`,
+      [tenant],
+    );
+  }
+  return c.json({ vendas: rows });
+});
+
+ownerRoutes.get("/api/owner/vendas/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const venda = await get("SELECT * FROM vendas WHERE id = ? AND tenant_id = ?", [Number(c.req.param("id")), tenant]);
+  if (!venda) return c.json({ error: "Venda não encontrada." }, 404);
+  const itens = await query(
+    `SELECT vi.*, p.name as produto_name FROM venda_itens vi
+     LEFT JOIN produtos p ON p.id = vi.produto_id
+     WHERE vi.tenant_id = ? AND vi.venda_id = ?`,
+    [tenant, Number(c.req.param("id"))],
+  );
+  return c.json({ ...venda, itens });
+});
+
+ownerRoutes.post("/api/owner/vendas", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as {
+    itens?: { produto_id: number; quantidade: number }[];
+    desconto?: number; forma_pagamento?: string;
+    cliente_nome?: string; cliente_telefone?: string; observacoes?: string;
+  } | null;
+  if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const result = await criarVenda({
+    tenant,
+    itens: body.itens ?? [],
+    desconto: body.desconto,
+    forma_pagamento: body.forma_pagamento ?? "",
+    cliente_nome: body.cliente_nome,
+    cliente_telefone: body.cliente_telefone,
+    observacoes: body.observacoes,
+  });
+  if (!result.ok) return c.json({ error: result.error }, (result.status ?? 400) as 400);
+
+  const pixChave = typeof c.env?.FACIN_PIX_CHAVE === "string" ? c.env.FACIN_PIX_CHAVE : "";
+  const pixNome = typeof c.env?.FACIN_PIX_NOME === "string" ? c.env.FACIN_PIX_NOME : "";
+  const pixCidade = typeof c.env?.FACIN_PIX_CIDADE === "string" ? c.env.FACIN_PIX_CIDADE : "BRASIL";
+  let pixPayload = "";
+  if (pixChave && pixNome && body.forma_pagamento === "pix") {
+    pixPayload = buildPixPayload({
+      chave: pixChave,
+      nome: pixNome,
+      cidade: pixCidade,
+      valor: Number((result.venda as { total: number }).total),
+      txid: String((result.venda as { identifier: string }).identifier),
+    });
+  }
+  return c.json({ ok: true, venda: result.venda, itens: result.itens, pix_payload: pixPayload }, 201);
+});
+
+ownerRoutes.post("/api/owner/vendas/:id/cancelar", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const result = await cancelarVenda(tenant, Number(c.req.param("id")));
+  if (!result.ok) return c.json({ error: result.error }, 400);
+  return c.json({ ok: true });
+});
+
+/* ---------- Pedidos ---------- */
+
+ownerRoutes.get("/api/owner/pedidos", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const status = c.req.query("status");
+  const pedidos = await listPedidos(tenant, status || undefined);
+  return c.json({ pedidos });
+});
+
+ownerRoutes.get("/api/owner/pedidos/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const pedido = await getPedido(tenant, Number(c.req.param("id")));
+  if (!pedido) return c.json({ error: "Pedido não encontrado." }, 404);
+  const itens = await query(
+    "SELECT * FROM pedido_itens WHERE tenant_id = ? AND pedido_id = ?",
+    [tenant, Number(c.req.param("id"))],
+  );
+  return c.json({ ...pedido, itens });
+});
+
+ownerRoutes.patch("/api/owner/pedidos/:id/status", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { status?: string; forma_pagamento?: string } | null;
+  const result = await atualizarStatusPedido(tenant, Number(c.req.param("id")), String(body?.status ?? ""), {
+    forma_pagamento: body?.forma_pagamento,
+  });
+  if (!result.ok) return c.json({ error: result.error }, 400);
+  if (body?.status === "cancelado") await cancelarFilaPendente(tenant, Number(c.req.param("id")));
+  return c.json({ ok: true, pedido: result.pedido });
+});
+
+ownerRoutes.post("/api/owner/pedidos/:id/pix-confirmado", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const pedido = await getPedido(tenant, Number(c.req.param("id")));
+  if (!pedido) return c.json({ error: "Pedido não encontrado." }, 404);
+  await run(
+    "UPDATE pedidos SET pix_confirmado = 1, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+    [Number(c.req.param("id")), tenant],
+  );
+  return c.json({ ok: true });
+});
+
+/* ---------- Produtos ---------- */
+
+ownerRoutes.get("/api/owner/produtos", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const produtos = await query(
+    "SELECT * FROM produtos WHERE tenant_id = ? ORDER BY category, name",
+    [tenant],
+  );
+  return c.json({ produtos });
+});
+
+ownerRoutes.get("/api/owner/produtos/estoque-baixo", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  return c.json({ produtos: await produtosEstoqueBaixo(tenant) });
+});
+
+ownerRoutes.post("/api/owner/produtos", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || typeof body.name !== "string" || !body.name.trim()) {
+    return c.json({ error: "Informe o nome do produto." }, 400);
+  }
+  const price = Number(body.price ?? 0);
+  if (!Number.isFinite(price) || price < 0) return c.json({ error: "Preço inválido." }, 400);
+  const stock = Math.max(0, Math.floor(Number(body.stock ?? 0)));
+  const res = await run(
+    `INSERT INTO produtos (tenant_id, name, description, category, price, cost, stock, estoque_minimo, ativo)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+    [
+      tenant,
+      String(body.name).trim().slice(0, 120),
+      String(body.description ?? "").slice(0, 300),
+      String(body.category ?? "geral").slice(0, 40),
+      price,
+      Number(body.cost ?? 0) || 0,
+      stock,
+      Math.max(0, Math.floor(Number(body.estoque_minimo ?? 5))),
+    ],
+  );
+  const produto = await get("SELECT * FROM produtos WHERE id = ? AND tenant_id = ?", [Number(res.lastInsertRowid), tenant]);
+  return c.json({ ok: true, produto }, 201);
+});
+
+ownerRoutes.put("/api/owner/produtos/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const existing = await get("SELECT id FROM produtos WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  if (!existing) return c.json({ error: "Produto não encontrado." }, 404);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const current = await get<Record<string, unknown>>("SELECT * FROM produtos WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  await run(
+    `UPDATE produtos SET name = ?, description = ?, category = ?, price = ?, cost = ?, stock = ?,
+     estoque_minimo = ?, ativo = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`,
+    [
+      typeof body.name === "string" ? body.name.slice(0, 120) : current?.name,
+      typeof body.description === "string" ? body.description.slice(0, 300) : current?.description,
+      typeof body.category === "string" ? body.category.slice(0, 40) : current?.category,
+      typeof body.price === "number" ? body.price : current?.price,
+      typeof body.cost === "number" ? body.cost : current?.cost,
+      typeof body.stock === "number" ? Math.max(0, Math.floor(body.stock)) : current?.stock,
+      typeof body.estoque_minimo === "number" ? Math.max(0, Math.floor(body.estoque_minimo)) : current?.estoque_minimo,
+      typeof body.ativo === "boolean" ? (body.ativo ? 1 : 0) : current?.ativo,
+      id, tenant,
+    ],
+  );
+  const produto = await get("SELECT * FROM produtos WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  return c.json({ ok: true, produto });
+});
+
+/* ---------- Clientes ---------- */
+
+ownerRoutes.get("/api/owner/clientes", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const clientes = await query(
+    "SELECT * FROM clientes WHERE tenant_id = ? ORDER BY name",
+    [tenant],
+  );
+  return c.json({ clientes });
+});
+
+ownerRoutes.get("/api/owner/clientes/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const cliente = await get("SELECT * FROM clientes WHERE id = ? AND tenant_id = ?", [Number(c.req.param("id")), tenant]);
+  if (!cliente) return c.json({ error: "Cliente não encontrado." }, 404);
+  const vendas = await query(
+    "SELECT * FROM vendas WHERE tenant_id = ? AND cliente_id = ? ORDER BY created_at DESC LIMIT 50",
+    [tenant, Number(c.req.param("id"))],
+  );
+  const pedidos = await query(
+    "SELECT * FROM pedidos WHERE tenant_id = ? AND cliente_id = ? ORDER BY created_at DESC LIMIT 50",
+    [tenant, Number(c.req.param("id"))],
+  );
+  return c.json({ ...cliente, vendas, pedidos });
+});
+
+ownerRoutes.post("/api/owner/clientes", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { name?: string; phone?: string } | null;
+  const name = String(body?.name ?? "").trim();
+  const phoneRaw = String(body?.phone ?? "").trim();
+  if (name.length < 2) return c.json({ error: "Informe o nome." }, 400);
+  if (!isValidPhoneBR(phoneRaw)) return c.json({ error: "Telefone precisa de DDD." }, 400);
+  const phone = formatPhoneBR(phoneRaw);
+  const dupe = await get("SELECT id FROM clientes WHERE tenant_id = ? AND phone = ?", [tenant, phone]);
+  if (dupe) return c.json({ error: "Já existe cliente com este telefone." }, 409);
+  const res = await run(
+    "INSERT INTO clientes (tenant_id, name, phone) VALUES (?, ?, ?)",
+    [tenant, name, phone],
+  );
+  const cliente = await get("SELECT * FROM clientes WHERE id = ? AND tenant_id = ?", [Number(res.lastInsertRowid), tenant]);
+  return c.json({ ok: true, cliente }, 201);
+});
+
+ownerRoutes.patch("/api/owner/clientes/:id/opt-out", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { nao_receber_whatsapp?: boolean } | null;
+  const flag = body?.nao_receber_whatsapp === false ? 0 : 1;
+  const existing = await get("SELECT id FROM clientes WHERE id = ? AND tenant_id = ?", [Number(c.req.param("id")), tenant]);
+  if (!existing) return c.json({ error: "Cliente não encontrado." }, 404);
+  await run(
+    "UPDATE clientes SET nao_receber_whatsapp = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+    [flag, Number(c.req.param("id")), tenant],
+  );
+  return c.json({ ok: true, nao_receber_whatsapp: flag });
+});
