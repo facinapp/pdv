@@ -4,7 +4,7 @@
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { getSettings } from "../lib/settings.ts";
+import { getSettings, nomeExibido } from "../lib/settings.ts";
 import { buildPixPayload } from "../lib/pix.ts";
 import { criarPedido } from "../lib/pedidos.ts";
 import { ensureSeeded, listProdutos } from "../seed.ts";
@@ -27,7 +27,7 @@ publicRoutes.get("/api/public/loja", async (c) => {
   const tenantRow = await get<{ nome: string; whatsapp: string }>(
     "SELECT nome, whatsapp FROM tenants WHERE tenant_id = ?", [tenant],
   ).catch(() => null);
-  const nome = settings.nome || tenantRow?.nome || (c.env?.FACIN_SHOP_NAME as string) || "PDV Piloto";
+  const nome = await nomeExibido(tenant, c.env?.FACIN_SHOP_NAME);
   const whatsapp = settings.whatsapp || tenantRow?.whatsapp || (typeof c.env?.FACIN_WHATSAPP === "string" ? c.env.FACIN_WHATSAPP : "");
   const pix = pixConfig(c.env as Record<string, unknown>);
   return c.json({
@@ -85,8 +85,7 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
   });
   if (!result.ok) return c.json({ error: result.error }, (result.status ?? 400) as 400);
 
-  const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "PDV Piloto";
+  const shopName = await nomeExibido(tenant, c.env?.FACIN_SHOP_NAME);
   const pedidoId = Number((result.pedido as { id: number }).id);
   const apt = await carregarPedidoFila(tenant, pedidoId);
   if (apt) await gerarFilaParaPedido(tenant, shopName, apt);

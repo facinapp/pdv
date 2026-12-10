@@ -36,7 +36,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
 <main>
   <p class="marca">facin.app</p>
   <h1>Política de Privacidade</h1>
-  <p>pdv.facin.app é a plataforma de vendas e caixa para bares, lanchonetes e pequeno varejo.</p>
+  <p>pdv.facin.app guarda as vendas e o caixa de bares, lanchonetes e pequeno varejo.</p>
 
   <h2>Dados que coletamos</h2>
   <ul>

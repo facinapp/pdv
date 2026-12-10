@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { getSettings } from "../lib/settings.ts";
+import { nomeExibido } from "../lib/settings.ts";
 import {
   listarFila, gerarFilaParaPedido, carregarPedidoFila, marcarFilaEnviada,
 } from "../lib/lembretes.ts";
@@ -26,8 +26,7 @@ lembretesRoutes.post("/api/lembretes/gerar", async (c) => {
   if (!Number.isInteger(pedidoId) || pedidoId <= 0) {
     return c.json({ error: "Informe o pedido." }, 400);
   }
-  const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "PDV Piloto";
+  const shopName = await nomeExibido(tenant, c.env?.FACIN_SHOP_NAME);
   const pedido = await carregarPedidoFila(tenant, pedidoId);
   if (!pedido) return c.json({ error: "Pedido não encontrado." }, 404);
   const total = await gerarFilaParaPedido(tenant, shopName, pedido);

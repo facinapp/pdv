@@ -1,12 +1,14 @@
 /**
- * Auth do dono — PIN + Cloudflare Access.
+ * Auth do dono: conta, PIN e Cloudflare Access.
  *
- * O PIN vive SÓ como hash (sal + SHA-256) na tabela `owner_auth` do D1.
- * Sem PIN criado, o painel fica em modo piloto ABERTO. Com PIN criado,
- * as rotas do dono exigem o token — exceto o login e o setup.
- *
- * JWT do Access válido vale como login do dono. Com
- * CF_ACCESS_AUD="PREENCHER_APOS_ACCESS", o Access conta como não configurado.
+ * O PIN vive só como hash (sal + SHA-256) na tabela `owner_auth`.
+ * Nas rotas do dono vale qualquer credencial válida: JWT do Access ou
+ * token da conta/PIN conferido com o jwt_secret da linha owner_auth
+ * daquele tenant. O tenant dentro do token tem de ser o tenant resolvido.
+ * Com o Access ligado, sem credencial a resposta é null (401). Nunca
+ * abre a rota só porque o JWT do Access não veio. O piloto aberto só
+ * existe quando o Access não está configurado e ainda não há PIN.
+ * CF_ACCESS_AUD="PREENCHER_..." conta como Access desligado.
  */
 import { get, run } from "../db.ts";
 import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, isValidPin } from "./owner-crypto.ts";
@@ -98,6 +100,24 @@ export async function loginOwnerPin(
   return { ok: true, token: await signOwnerToken(secret, tenant, 24 * 60 * 60) };
 }
 
+/** Segredos que podem ter assinado o token deste tenant. O da linha vem primeiro. */
+async function ownerSecrets(
+  c: { env?: Record<string, unknown> },
+  tenant: string,
+): Promise<string[]> {
+  const row = await getOwnerAuth(tenant);
+  const secrets: string[] = [];
+  if (row?.jwt_secret) secrets.push(row.jwt_secret);
+  const env = envSecret(c);
+  if (env && !secrets.includes(env)) secrets.push(env);
+  const pin = envPin(c);
+  if (pin) {
+    const derived = `facin:${tenant}:${pin}`;
+    if (!secrets.includes(derived)) secrets.push(derived);
+  }
+  return secrets;
+}
+
 export async function verifyOwner(
   c: { env?: Record<string, unknown>; req?: { header?: (name: string) => string | undefined } },
 ): Promise<OwnerClaims | null> {
@@ -105,18 +125,16 @@ export async function verifyOwner(
   const access = await verifyAccessRequest(c);
   if (access) return { tenant, email: access.email, iss: access.iss };
   const auth = c.req?.header?.("authorization") ?? "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
   if (!token) {
     if (accessConfigured(c)) return null;
     if (await ownerHasPin(c, tenant)) return null;
     return { tenant };
   }
-  const row = await getOwnerAuth(tenant);
-  const secret = envSecret(c) ?? row?.jwt_secret ?? null;
-  if (!secret) return null;
-  const valid = await verifyOwnerToken(token, secret, tenant);
-  if (!valid) return null;
-  return { tenant, iss: "pin" };
+  for (const secret of await ownerSecrets(c, tenant)) {
+    if (await verifyOwnerToken(token, secret, tenant)) return { tenant, iss: "pin" };
+  }
+  return null;
 }
 
 export async function requireOwner(
@@ -125,12 +143,13 @@ export async function requireOwner(
   return verifyOwner(c);
 }
 
+/**
+ * Guarda das rotas /api/owner/*. Aceita o JWT do Access ou o token da
+ * conta/PIN. Com o Access ligado, ausência dos dois é 401. Não trata
+ * "Access configurado e sem JWT" como sessão anônima.
+ */
 export async function requireOwnerStrict(
   c: { env?: Record<string, unknown>; req?: { header?: (name: string) => string | undefined } },
 ): Promise<OwnerClaims | null> {
-  const tenant = tenantId(c);
-  const access = await verifyAccessRequest(c);
-  if (access) return { tenant, email: access.email, iss: access.iss };
-  if (accessConfigured(c)) return null;
   return verifyOwner(c);
 }

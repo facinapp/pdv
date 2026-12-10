@@ -1,6 +1,10 @@
-/** Cardápio público em /p/<slug> — pedido do cliente. */
+/** Cardápio público em /p/<slug>. Pedido do cliente, com os dados reais da loja. */
 import { useEffect, useMemo, useState } from "preact/hooks";
+import { mensagemErro } from "../api";
 import { formatBRL, formatPhoneBR, isValidPhoneBR } from "../../shared/format";
+import { FichaLoja } from "./ficha-loja";
+import { ErrorState } from "../components/ui/error-state";
+import { Skeleton } from "../components/ui/skeleton";
 
 interface Produto {
   id: number;
@@ -24,7 +28,12 @@ function slugFromPath(): string {
 export function Vitrine() {
   const slug = slugFromPath();
   const [nome, setNome] = useState("");
+  const [whatsapp, setWhatsapp] = useState("");
+  const [enderecoLoja, setEnderecoLoja] = useState("");
+  const [horario, setHorario] = useState("");
   const [produtos, setProdutos] = useState<Produto[]>([]);
+  const [carregando, setCarregando] = useState(true);
+  const [tentativa, setTentativa] = useState(0);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [passo, setPasso] = useState<"cardapio" | "dados" | "ok">("cardapio");
   const [clienteNome, setClienteNome] = useState("");
@@ -39,16 +48,32 @@ export function Vitrine() {
   const [enviando, setEnviando] = useState(false);
 
   useEffect(() => {
+    let live = true;
     const q = `?tenant=${encodeURIComponent(slug)}`;
-    fetch(`/api/public/loja${q}`)
-      .then((r) => r.json())
-      .then((d) => setNome(d.nome || slug))
-      .catch(() => setNome(slug));
-    fetch(`/api/public/produtos${q}`)
-      .then((r) => r.json())
-      .then((d) => setProdutos(d.produtos ?? []))
-      .catch((e) => setErro(e.message));
-  }, [slug]);
+    setCarregando(true);
+    setErro("");
+    Promise.all([
+      fetch(`/api/public/loja${q}`).then((r) => r.json()),
+      fetch(`/api/public/produtos${q}`).then((r) => r.json()),
+    ])
+      .then(([loja, cardapio]) => {
+        if (!live) return;
+        setNome(typeof loja.nome === "string" ? loja.nome : "");
+        setWhatsapp(typeof loja.whatsapp === "string" ? loja.whatsapp : "");
+        setEnderecoLoja(typeof loja.endereco === "string" ? loja.endereco : "");
+        setHorario(typeof loja.horario === "string" ? loja.horario : "");
+        setProdutos(cardapio.produtos ?? []);
+      })
+      .catch((e) => {
+        if (live) setErro(mensagemErro(e, "Não foi possível abrir o cardápio."));
+      })
+      .finally(() => {
+        if (live) setCarregando(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [slug, tentativa]);
 
   const total = useMemo(
     () => cart.reduce((s, i) => s + i.produto.price * i.quantidade, 0),
@@ -111,12 +136,12 @@ export function Vitrine() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `Erro ${res.status}`);
+      if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível enviar o pedido.");
       setPedidoId(data.identifier);
       setPasso("ok");
       setCart([]);
     } catch (e) {
-      setErro(e instanceof Error ? e.message : "Não foi possível enviar o pedido.");
+      setErro(mensagemErro(e, "Não foi possível enviar o pedido."));
     } finally {
       setEnviando(false);
     }
@@ -125,7 +150,7 @@ export function Vitrine() {
   if (passo === "ok") {
     return (
       <div style={{ maxWidth: 480, margin: "0 auto", padding: 20, minHeight: "100dvh" }}>
-        <p style={{ margin: 0, fontWeight: 700, fontSize: 28, color: "#12663D" }}>facin.app</p>
+        <p class="marca">facin</p>
         <h1 style={{ fontSize: 24, margin: "16px 0 8px" }}>Pedido enviado</h1>
         <p style={{ color: "#4A4640" }}>
           Seu pedido <span class="font-mono" style={{ fontWeight: 700 }}>{pedidoId}</span> chegou na {nome}.
@@ -141,7 +166,7 @@ export function Vitrine() {
   if (passo === "dados") {
     return (
       <div style={{ maxWidth: 480, margin: "0 auto", padding: 20, minHeight: "100dvh" }}>
-        <p style={{ margin: 0, fontWeight: 700, fontSize: 28, color: "#12663D" }}>facin.app</p>
+        <p class="marca">facin</p>
         <h1 style={{ fontSize: 24, margin: "16px 0 8px" }}>Seus dados</h1>
         <p style={{ color: "#4A4640", marginBottom: 20 }}>Total {formatBRL(total)}</p>
 
@@ -198,13 +223,15 @@ export function Vitrine() {
 
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px 20px 100px", minHeight: "100dvh" }}>
-      <header style={{ padding: "16px 0" }}>
-        <p style={{ margin: 0, fontWeight: 700, fontSize: 28, color: "#12663D" }}>facin.app</p>
-        <h1 style={{ fontSize: 24, margin: "12px 0 4px", fontWeight: 600 }}>{nome || "Cardápio"}</h1>
-        <p style={{ margin: 0, color: "#4A4640", fontSize: 16 }}>Escolha os itens e envie o pedido.</p>
-      </header>
+      {carregando ? <Skeleton rows={4} /> : erro ? (
+        <ErrorState message={erro} onRetry={() => setTentativa((n) => n + 1)} />
+      ) : (
+        <FichaLoja nome={nome} whatsapp={whatsapp} endereco={enderecoLoja} horario={horario} />
+      )}
 
-      {erro && <p style={{ color: "#8B1D1D" }}>{erro}</p>}
+      {!carregando && !erro && produtos.length > 0 ? (
+        <p class="meta" style={{ marginTop: 16 }}>Escolha os itens e envie o pedido.</p>
+      ) : null}
 
       {categorias.map(([cat, items]) => (
         <section key={cat} style={{ marginBottom: 24 }}>
