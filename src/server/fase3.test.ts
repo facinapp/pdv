@@ -112,6 +112,31 @@ test("fase3: cancelar venda devolve estoque e remove do caixa", async () => {
   assert.equal(caixa.body.total, 0);
 });
 
+test("fase3: ajustes mostra o nome da loja quando o campo está vazio e salva em configurações", async () => {
+  const { req } = setup();
+  const { token, tenant } = await loginAs(req, "dona@lanchonete.com", "senha123", "Lanchonete do Bairro");
+  const headers = { authorization: `Bearer ${token}`, "x-facin-tenant": tenant };
+  const get = await req("/api/settings", undefined, headers);
+  assert.equal(get.res.status, 200);
+  assert.equal(get.body.nome, "Lanchonete do Bairro");
+  const put = await req("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify({
+      nome: "Lanchonete da Esquina",
+      whatsapp: "(81) 98888-0000",
+      endereco: "Rua das Flores, 10",
+    }),
+  }, headers);
+  assert.equal(put.res.status, 200);
+  assert.equal(put.body.settings.nome, "Lanchonete da Esquina");
+  const again = await req("/api/settings", undefined, headers);
+  assert.equal(again.body.nome, "Lanchonete da Esquina");
+  const loja = await req(`/api/public/loja?tenant=${tenant}`);
+  assert.equal(loja.body.nome, "Lanchonete da Esquina");
+  assert.equal(loja.body.endereco, "Rua das Flores, 10");
+  assert.equal(loja.body.whatsapp, "(81) 98888-0000");
+});
+
 test("fase3: desconto maior que total é recusado; forma inválida também", async () => {
   const { req } = setup();
   const desconto = await req("/api/owner/vendas", {

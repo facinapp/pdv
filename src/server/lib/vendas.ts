@@ -36,7 +36,7 @@ export async function criarVenda(input: CriarVendaInput): Promise<{
 }> {
   const tenant = input.tenant;
   const forma = String(input.forma_pagamento ?? "").trim().toLowerCase();
-  if (!FORMAS.has(forma)) return { ok: false, error: "Forma de pagamento inválida. Use pix, dinheiro ou cartao.", status: 400 };
+  if (!FORMAS.has(forma)) return { ok: false, error: "Forma de pagamento inválida. Use Pix, dinheiro ou cartão.", status: 400 };
   if (!Array.isArray(input.itens) || input.itens.length === 0) {
     return { ok: false, error: "Inclua pelo menos um produto.", status: 400 };
   }

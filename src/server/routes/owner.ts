@@ -8,7 +8,7 @@ import {
   requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin,
   ownerHasPin, accessConfigured,
 } from "../lib/auth.ts";
-import { getSettings } from "../lib/settings.ts";
+import { nomeExibido } from "../lib/settings.ts";
 import { criarVenda, cancelarVenda } from "../lib/vendas.ts";
 import { atualizarStatusPedido, getPedido, listPedidos } from "../lib/pedidos.ts";
 import { caixaDoDia, registrarMovimento, resumoDoDia } from "../lib/caixa.ts";
@@ -69,10 +69,9 @@ ownerRoutes.get("/api/owner/resumo", async (c) => {
   const tenant = tenantId(c);
   const data = c.req.query("data") ?? todayISO();
   const resumo = await resumoDoDia(tenant, data);
-  const settings = await getSettings(tenant);
   return c.json({
     ...resumo,
-    shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "PDV Piloto",
+    shopName: await nomeExibido(tenant, c.env?.FACIN_SHOP_NAME),
   });
 });
 

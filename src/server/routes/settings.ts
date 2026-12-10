@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { getSettings, saveSettings } from "../lib/settings.ts";
+import { getSettings, nomeParaAjuste, saveSettings } from "../lib/settings.ts";
 
 export const settingsRoutes = new Hono();
 
@@ -13,6 +13,7 @@ settingsRoutes.get("/api/settings", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
+  settings.nome = await nomeParaAjuste(tenant);
   return c.json(settings);
 });
 

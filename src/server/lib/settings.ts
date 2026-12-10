@@ -42,6 +42,25 @@ export async function getSettings(tenant: string): Promise<Settings> {
   };
 }
 
+/** Nome gravado em configuracoes, ou o de tenants quando o campo ainda está vazio. */
+export async function nomeParaAjuste(tenant: string): Promise<string> {
+  const settings = await getSettings(tenant);
+  if (settings.nome.trim()) return settings.nome.trim();
+  const row = await get<{ nome: string }>(
+    "SELECT nome FROM tenants WHERE tenant_id = ?",
+    [tenant],
+  ).catch(() => null);
+  return row?.nome?.trim() ?? "";
+}
+
+/** Nome que a loja mostra: ajuste, depois tenants, depois o ambiente. */
+export async function nomeExibido(tenant: string, envName?: unknown): Promise<string> {
+  const doAjuste = await nomeParaAjuste(tenant);
+  if (doAjuste) return doAjuste;
+  if (typeof envName === "string" && envName.trim()) return envName.trim();
+  return "PDV Piloto";
+}
+
 export async function saveSettings(tenant: string, settings: Settings): Promise<void> {
   await run(
     `INSERT INTO configuracoes (tenant_id, nome, whatsapp, endereco, retorno_dias, estoque_minimo_padrao, updated_at)
