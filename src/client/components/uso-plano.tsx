@@ -7,12 +7,12 @@ export function UsoPlano({ plano, onAbrir }: { plano: PlanoPainel; onAbrir?: () 
     <div class="card">
       <div class="entre">
         <p class="kicker">{plano.plano === "pago" ? "Plano pago" : "Plano grátis"}</p>
-        <p class="kicker">{plano.mes.split("-").reverse().join("/")}</p>
+        <p class="kicker">Catálogo</p>
       </div>
       <p class="valor font-mono" style={{ fontSize: "1.35rem" }}>
         {plano.ilimitado ? plano.uso : `${plano.uso} de ${plano.teto}`}
       </p>
-      <p class="meta">{plano.ilimitado ? "Produtos novos neste mês, sem teto." : "Produtos novos neste mês."}</p>
+      <p class="meta">{plano.ilimitado ? "Produtos ativos, sem teto." : "Produtos ativos no catálogo."}</p>
       {plano.ilimitado ? null : (
         <div class="uso-trilho" aria-hidden="true">
           <div class={tom} style={{ width: `${pct}%` }} />

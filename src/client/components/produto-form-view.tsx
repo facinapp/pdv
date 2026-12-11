@@ -90,6 +90,19 @@ export function ProdutoFormView({ produtoId, onSaved, onPlano }: Props) {
     }
   }
 
+  async function excluir() {
+    if (!editando) return;
+    setErroForm("");
+    setSalvando(true);
+    try {
+      await api("DELETE", `/api/owner/produtos/${produtoId}`);
+      onSaved();
+    } catch (e) {
+      setErroForm(mensagemErro(e, "Não foi possível tirar o produto."));
+      setSalvando(false);
+    }
+  }
+
   if (editando && loading) return <Skeleton rows={4} />;
   if (editando && erro) return <ErrorState message={erro} onRetry={reload} />;
   if (editando && !loading && data === null) {
@@ -138,6 +151,11 @@ export function ProdutoFormView({ produtoId, onSaved, onPlano }: Props) {
       <button type="button" class="btn-primary" disabled={salvando} onClick={salvar}>
         {salvando ? "Salvando…" : "Salvar produto"}
       </button>
+      {editando ? (
+        <button type="button" class="btn-secondary" disabled={salvando} onClick={excluir}>
+          Tirar do catálogo
+        </button>
+      ) : null}
     </section>
   );
 }

@@ -1,6 +1,6 @@
 /**
- * Plano da loja, uso mensal de produtos novos e carência de 72 horas.
- * Mês civil em America/Sao_Paulo. Venda e pedido não entram na conta.
+ * Plano da loja. A trava do grátis é o total de produtos ativos.
+ * A carência de 72 horas começa quando o catálogo bate o teto.
  */
 import { get, run } from "../db.ts";
 import { MARCA_PUBLICA, PLG } from "./plg-config.ts";
@@ -134,28 +134,43 @@ async function garantirPlano(tenant: string): Promise<PlanoRow> {
   return row;
 }
 
-async function usoDoMes(tenant: string, mes: string): Promise<number> {
+async function contarAtivos(tenant: string): Promise<number> {
   const row = await get<{ quantidade: number }>(
-    "SELECT quantidade FROM uso_mensal WHERE tenant_id = ? AND mes = ?",
-    [tenant, mes],
+    "SELECT COUNT(*) as quantidade FROM produtos WHERE tenant_id = ? AND ativo = 1",
+    [tenant],
   );
   return Number(row?.quantidade ?? 0);
+}
+
+function carenciaAtiva(row: PlanoRow, agora: Date): boolean {
+  if (!row.carencia_ate) return false;
+  const limite = new Date(row.carencia_ate).getTime();
+  return Number.isFinite(limite) && limite > agora.getTime();
+}
+
+async function abrirCarencia(tenant: string, agora: Date): Promise<void> {
+  const ate = new Date(agora.getTime() + PLG.carenciaHoras * 60 * 60 * 1000).toISOString();
+  await run(
+    `UPDATE tenant_plano
+     SET carencia_ate = ?, updated_at = datetime('now')
+     WHERE tenant_id = ?`,
+    [ate, tenant],
+  );
 }
 
 function montar(row: PlanoRow, uso: number, agora: Date): PlanoPainel {
   const pago = row.plano === "pago";
   const mes = mesSaoPaulo(agora);
   const teto = PLG.tetoProdutosGratis;
-  const estourou = !pago && uso >= teto && row.carencia_mes === mes && row.carencia_ate !== "";
-  const limite = row.carencia_ate ? new Date(row.carencia_ate).getTime() : 0;
-  const emCarencia = estourou && limite > agora.getTime();
-  const bloqueado = estourou && limite <= agora.getTime();
+  const estourou = !pago && uso >= teto;
+  const emCarencia = estourou && carenciaAtiva(row, agora);
+  const bloqueado = estourou && row.carencia_ate !== "" && !carenciaAtiva(row, agora);
   const quando = textoQuando(row.carencia_ate);
   let aviso = "";
   if (emCarencia) {
-    aviso = `Este mês já tem ${uso} produtos novos, acima de ${teto}. Dá para cadastrar mais até ${quando}. Depois disso, produto novo espera o mês seguinte ou o plano pago. Vender, pedido e caixa seguem normais.`;
+    aviso = `O catálogo chegou a ${teto} produtos. Dá para cadastrar mais até ${quando}. Depois disso, produto novo pede uma vaga ou o plano pago. Vender, pedido e caixa seguem normais.`;
   } else if (bloqueado) {
-    aviso = `A carência deste mês acabou em ${quando}. Dá para vender, lançar no caixa e ver o que já existe. Produto novo volta no próximo mês, ou no plano pago.`;
+    aviso = `A carência acabou em ${quando}. Dá para vender, lançar no caixa, editar e tirar produto. Produto novo pede uma vaga no catálogo ou o plano pago.`;
   }
   return {
     plano: pago ? "pago" : "gratis",
@@ -188,7 +203,7 @@ function montar(row: PlanoRow, uso: number, agora: Date): PlanoPainel {
 export async function lerPlano(tenant: string, agora = new Date()): Promise<PlanoPainel> {
   await ensurePlg();
   const row = await garantirPlano(tenant);
-  const uso = await usoDoMes(tenant, mesSaoPaulo(agora));
+  const uso = await contarAtivos(tenant);
   return montar(row, uso, agora);
 }
 
@@ -213,51 +228,29 @@ export async function exigirPago(tenant: string, agora = new Date()): Promise<{ 
   return { ok: false, error: "Isso fica no plano pago. Vender, pedido e caixa continuam no grátis." };
 }
 
-/** Antes de inserir o produto. Não mexe em venda, pedido, caixa nem leitura. */
+/** Antes de inserir o produto. Não mexe em venda, pedido, caixa, edição nem exclusão. */
 export async function autorizarNovoProduto(
   tenant: string,
   agora = new Date(),
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const plano = await lerPlano(tenant, agora);
-  if (plano.bloqueado) return { ok: false, error: plano.aviso };
-  return { ok: true };
+  if (!plano.bloqueado) return { ok: true };
+  return { ok: false, error: plano.aviso || "O catálogo do grátis está cheio." };
 }
 
-/** Conta o produto uma vez no mês. Abre a carência ao cruzar o teto do grátis. */
+/** Abre a carência quando o catálogo ativo cruza o teto do grátis. */
 export async function registrarProduto(
   tenant: string,
-  produtoId: number | string,
+  _produtoId?: number | string,
   agora = new Date(),
-): Promise<{ novo: boolean; uso: number }> {
+): Promise<{ uso: number }> {
   await ensurePlg();
-  const mes = mesSaoPaulo(agora);
-  const registro = String(produtoId);
-  const ja = await get<{ registro_id: string }>(
-    "SELECT registro_id FROM uso_registro WHERE tenant_id = ? AND mes = ? AND registro_id = ?",
-    [tenant, mes, registro],
-  );
-  if (ja) return { novo: false, uso: await usoDoMes(tenant, mes) };
-  await run(
-    "INSERT INTO uso_registro (tenant_id, mes, registro_id) VALUES (?, ?, ?)",
-    [tenant, mes, registro],
-  );
-  await run(
-    `INSERT INTO uso_mensal (tenant_id, mes, quantidade) VALUES (?, ?, 1)
-     ON CONFLICT(tenant_id, mes) DO UPDATE SET quantidade = quantidade + 1`,
-    [tenant, mes],
-  );
-  const uso = await usoDoMes(tenant, mes);
   const row = await garantirPlano(tenant);
-  if (row.plano !== "pago" && uso >= PLG.tetoProdutosGratis && row.carencia_mes !== mes) {
-    const ate = new Date(agora.getTime() + PLG.carenciaHoras * 60 * 60 * 1000).toISOString();
-    await run(
-      `UPDATE tenant_plano
-       SET carencia_ate = ?, carencia_mes = ?, updated_at = datetime('now')
-       WHERE tenant_id = ?`,
-      [ate, mes, tenant],
-    );
+  const uso = await contarAtivos(tenant);
+  if (row.plano !== "pago" && uso >= PLG.tetoProdutosGratis && !carenciaAtiva(row, agora)) {
+    await abrirCarencia(tenant, agora);
   }
-  return { novo: true, uso };
+  return { uso };
 }
 
 export async function salvarPlano(
@@ -304,15 +297,10 @@ export async function salvarPlano(
     [plano, ativado, ciclo, usuarios, pontos, tenant],
   );
   if (plano === "gratis") {
-    const mes = mesSaoPaulo(agora);
-    const uso = await usoDoMes(tenant, mes);
+    const uso = await contarAtivos(tenant);
     const atual = await garantirPlano(tenant);
-    if (uso >= PLG.tetoProdutosGratis && atual.carencia_mes !== mes) {
-      const ate = new Date(agora.getTime() + PLG.carenciaHoras * 60 * 60 * 1000).toISOString();
-      await run(
-        `UPDATE tenant_plano SET carencia_ate = ?, carencia_mes = ?, updated_at = datetime('now') WHERE tenant_id = ?`,
-        [ate, mes, tenant],
-      );
+    if (uso >= PLG.tetoProdutosGratis && !carenciaAtiva(atual, agora)) {
+      await abrirCarencia(tenant, agora);
     }
   }
   return { ok: true, plano: await lerPlano(tenant, agora) };

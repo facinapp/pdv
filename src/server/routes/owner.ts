@@ -313,6 +313,16 @@ ownerRoutes.put("/api/owner/produtos/:id", async (c) => {
   return c.json({ ok: true, produto });
 });
 
+ownerRoutes.delete("/api/owner/produtos/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const existing = await get("SELECT id FROM produtos WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  if (!existing) return c.json({ error: "Produto não encontrado." }, 404);
+  await run("DELETE FROM produtos WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  return c.json({ ok: true });
+});
+
 /* ---------- Clientes ---------- */
 
 ownerRoutes.get("/api/owner/clientes", async (c) => {

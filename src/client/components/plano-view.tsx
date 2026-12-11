@@ -56,7 +56,7 @@ export function PlanoView({ onMudou }: { onMudou?: () => void }) {
         <p style={{ margin: "8px 0 0", fontWeight: 650 }}>Plano pago {data.proposta.mensal} por mês</p>
         <p class="meta">No ano, a proposta fica {data.proposta.anualPorMes} por mês.</p>
         <p class="meta">Usuário extra {data.proposta.usuarioExtra} por mês. Segundo ponto {data.proposta.pontoExtra} por mês.</p>
-        <p class="meta">Vendas do mês não têm teto. O grátis limita os produtos novos do mês.</p>
+        <p class="meta">Vendas não têm teto. O grátis cabe 100 produtos ativos no catálogo.</p>
       </div>
 
       {erroForm ? <p class="banner banner-erro" role="alert">{erroForm}</p> : null}
