@@ -1,15 +1,29 @@
 import { useState } from "preact/hooks";
-import { api, mensagemErro, type CaixaDia } from "../api";
-import { formatBRL } from "../../shared/format";
+import { api, mensagemErro, type CaixaDia, type PlanoPainel } from "../api";
+import { formatBRL, formatISODateBR } from "../../shared/format";
 import { formaLabel, quando } from "../labels";
 import { useAsync } from "./use-async";
 import { Card } from "./ui/card";
 import { EmptyState } from "./ui/empty-state";
 import { ErrorState } from "./ui/error-state";
 import { Skeleton } from "./ui/skeleton";
+import { RecursoPago } from "./recurso-pago";
+import type { Go } from "../screens";
 
-export function CaixaView() {
+interface Periodo {
+  total: number;
+  comparativo: number;
+  porForma: Record<string, number>;
+  dias: { dia: string; total: number }[];
+}
+
+export function CaixaView({ go }: { go: Go }) {
   const { data, erro, loading, reload } = useAsync("caixa", () => api<CaixaDia>("GET", "/api/owner/caixa"));
+  const plano = useAsync("caixa-plano", () => api<PlanoPainel>("GET", "/api/owner/plano"));
+  const periodo = useAsync(plano.data?.plano === "pago" ? "caixa-periodo" : "caixa-off", async () => {
+    if (plano.data?.plano !== "pago") return null;
+    return api<Periodo>("GET", "/api/owner/caixa/periodo");
+  });
   const [tipo, setTipo] = useState<"entrada" | "saida">("entrada");
   const [valor, setValor] = useState("");
   const [forma, setForma] = useState("dinheiro");
@@ -104,6 +118,36 @@ export function CaixaView() {
             </li>
           ))}
         </ul>
+      )}
+
+      <h2 style={{ fontSize: "1.15rem", margin: "28px 0 12px" }}>Outros dias</h2>
+      {plano.data?.plano !== "pago" ? (
+        <RecursoPago
+          titulo="Caixa de vários dias"
+          texto="O caixa de hoje fica livre. A soma do mês, a comparação entre dias e o resumo por forma além de hoje ficam no plano pago."
+          onPlano={() => go({ id: "plano" })}
+        />
+      ) : periodo.erro ? (
+        <p class="meta">{periodo.erro}</p>
+      ) : periodo.loading || !periodo.data ? (
+        <Skeleton rows={2} />
+      ) : (
+        <div class="card">
+          <p class="kicker">Soma do mês</p>
+          <p class="valor font-mono" style={{ fontSize: "1.35rem" }}>{formatBRL(periodo.data.total)}</p>
+          <p class="meta">
+            Último dia menos o primeiro: {formatBRL(periodo.data.comparativo)}
+          </p>
+          <ul class="lista">
+            {periodo.data.dias.filter((d) => d.total !== 0).map((d) => (
+              <li key={d.dia} class="entre">
+                <span>{formatISODateBR(d.dia)}</span>
+                <span class="font-mono">{formatBRL(d.total)}</span>
+              </li>
+            ))}
+          </ul>
+          {periodo.data.dias.every((d) => d.total === 0) ? <p class="meta">Nenhum movimento neste mês.</p> : null}
+        </div>
       )}
     </section>
   );

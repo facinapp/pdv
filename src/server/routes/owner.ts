@@ -9,6 +9,7 @@ import {
   ownerHasPin, accessConfigured,
 } from "../lib/auth.ts";
 import { nomeExibido } from "../lib/settings.ts";
+import { autorizarNovoProduto, registrarProduto } from "../lib/plg.ts";
 import { criarVenda, cancelarVenda } from "../lib/vendas.ts";
 import { atualizarStatusPedido, getPedido, listPedidos } from "../lib/pedidos.ts";
 import { caixaDoDia, registrarMovimento, resumoDoDia } from "../lib/caixa.ts";
@@ -261,6 +262,8 @@ ownerRoutes.post("/api/owner/produtos", async (c) => {
   }
   const price = Number(body.price ?? 0);
   if (!Number.isFinite(price) || price < 0) return c.json({ error: "Preço inválido." }, 400);
+  const liberado = await autorizarNovoProduto(tenant);
+  if (!liberado.ok) return c.json({ error: liberado.error }, 403);
   const stock = Math.max(0, Math.floor(Number(body.stock ?? 0)));
   const res = await run(
     `INSERT INTO produtos (tenant_id, name, description, category, price, cost, stock, estoque_minimo, ativo)
@@ -276,7 +279,9 @@ ownerRoutes.post("/api/owner/produtos", async (c) => {
       Math.max(0, Math.floor(Number(body.estoque_minimo ?? 5))),
     ],
   );
-  const produto = await get("SELECT * FROM produtos WHERE id = ? AND tenant_id = ?", [Number(res.lastInsertRowid), tenant]);
+  const produtoId = Number(res.lastInsertRowid);
+  await registrarProduto(tenant, produtoId);
+  const produto = await get("SELECT * FROM produtos WHERE id = ? AND tenant_id = ?", [produtoId, tenant]);
   return c.json({ ok: true, produto }, 201);
 });
 

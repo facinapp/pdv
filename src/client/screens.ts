@@ -9,7 +9,9 @@ export type ModuleId =
   | "lembretes"
   | "voltar"
   | "mensagens"
-  | "ajustes";
+  | "ajustes"
+  | "plano"
+  | "numeros";
 
 export type Screen =
   | { id: ModuleId }
@@ -35,6 +37,8 @@ export const MODULOS: { id: ModuleId; label: string }[] = [
   { id: "lembretes", label: "Lembretes" },
   { id: "voltar", label: "Hora de voltar" },
   { id: "mensagens", label: "Mensagens" },
+  { id: "numeros", label: "Números" },
+  { id: "plano", label: "Plano" },
   { id: "ajustes", label: "Ajustes" },
 ];
 

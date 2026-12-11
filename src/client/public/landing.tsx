@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { mensagemErro, publicGet, type LojaPublica, type Produto } from "../api";
 import { formatBRL } from "../../shared/format";
 import { FichaLoja } from "./ficha-loja";
+import { MarcaFacin } from "../components/marca-facin";
 import { ErrorState } from "../components/ui/error-state";
 import { Skeleton } from "../components/ui/skeleton";
 
@@ -65,8 +66,10 @@ export function Landing() {
                 <a href={`/p/${slug}`} class="btn-secondary gap-top" style={{ textDecoration: "none" }}>Fazer um pedido</a>
               </section>
             ) : null}
+            {loja.fiscal ? <p class="meta" style={{ marginTop: 20 }}>{loja.fiscal}</p> : null}
             <footer style={{ marginTop: 32, paddingTop: 16, borderTop: "1px solid var(--color-border-hairline)", color: "var(--color-text-muted)", fontSize: 13 }}>
               <a href="/privacidade" style={{ color: "var(--color-brand)" }}>Política de Privacidade</a>
+              <MarcaFacin mostrar={loja.mostrarMarca !== false} texto={loja.marca} />
             </footer>
           </>
         ) : null}

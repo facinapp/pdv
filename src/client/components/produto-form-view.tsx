@@ -7,6 +7,7 @@ import { Skeleton } from "./ui/skeleton";
 interface Props {
   produtoId?: number;
   onSaved: () => void;
+  onPlano?: () => void;
 }
 
 interface Form {
@@ -37,7 +38,7 @@ function doProduto(p: Produto): Form {
   };
 }
 
-export function ProdutoFormView({ produtoId, onSaved }: Props) {
+export function ProdutoFormView({ produtoId, onSaved, onPlano }: Props) {
   const editando = typeof produtoId === "number";
   const { data, erro, loading, reload } = useAsync(editando ? `produto-form-${produtoId}` : "produto-form-novo", async () => {
     if (!editando) return null;
@@ -131,6 +132,9 @@ export function ProdutoFormView({ produtoId, onSaved }: Props) {
         À venda no balcão e no cardápio
       </label>
       {erroForm ? <p class="banner banner-erro" role="alert">{erroForm}</p> : null}
+      {erroForm && onPlano ? (
+        <button type="button" class="btn-secondary" onClick={onPlano}>Ver o plano</button>
+      ) : null}
       <button type="button" class="btn-primary" disabled={salvando} onClick={salvar}>
         {salvando ? "Salvando…" : "Salvar produto"}
       </button>
