@@ -35,11 +35,23 @@ CREATE TABLE IF NOT EXISTS uso_registro (
 
 let ddlPronto = false;
 
+/** Um comando por vez. O exec() do D1 quebra script de várias linhas. */
+export function comandosSql(sql: string): string[] {
+  return sql.split(";").map((parte) => parte.trim()).filter((parte) => parte.length > 0);
+}
+
 export async function ensurePlg(): Promise<void> {
   if (ddlPronto) return;
-  const { db } = await import("../db.ts");
-  await db().exec(PLG_DDL);
-  ddlPronto = true;
+  try {
+    const { db } = await import("../db.ts");
+    const banco = db();
+    for (const comando of comandosSql(PLG_DDL)) {
+      await banco.run(comando);
+    }
+    ddlPronto = true;
+  } catch {
+    ddlPronto = false;
+  }
 }
 
 export function resetPlgDdlForTests(): void {
