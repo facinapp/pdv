@@ -7,6 +7,7 @@ import { Skeleton } from "./ui/skeleton";
 interface Props {
   produtoId?: number;
   onSaved: () => void;
+  onPlano?: () => void;
 }
 
 interface Form {
@@ -37,7 +38,7 @@ function doProduto(p: Produto): Form {
   };
 }
 
-export function ProdutoFormView({ produtoId, onSaved }: Props) {
+export function ProdutoFormView({ produtoId, onSaved, onPlano }: Props) {
   const editando = typeof produtoId === "number";
   const { data, erro, loading, reload } = useAsync(editando ? `produto-form-${produtoId}` : "produto-form-novo", async () => {
     if (!editando) return null;
@@ -89,6 +90,19 @@ export function ProdutoFormView({ produtoId, onSaved }: Props) {
     }
   }
 
+  async function excluir() {
+    if (!editando) return;
+    setErroForm("");
+    setSalvando(true);
+    try {
+      await api("DELETE", `/api/owner/produtos/${produtoId}`);
+      onSaved();
+    } catch (e) {
+      setErroForm(mensagemErro(e, "Não foi possível tirar o produto."));
+      setSalvando(false);
+    }
+  }
+
   if (editando && loading) return <Skeleton rows={4} />;
   if (editando && erro) return <ErrorState message={erro} onRetry={reload} />;
   if (editando && !loading && data === null) {
@@ -131,9 +145,17 @@ export function ProdutoFormView({ produtoId, onSaved }: Props) {
         À venda no balcão e no cardápio
       </label>
       {erroForm ? <p class="banner banner-erro" role="alert">{erroForm}</p> : null}
+      {erroForm && onPlano ? (
+        <button type="button" class="btn-secondary" onClick={onPlano}>Ver o plano</button>
+      ) : null}
       <button type="button" class="btn-primary" disabled={salvando} onClick={salvar}>
         {salvando ? "Salvando…" : "Salvar produto"}
       </button>
+      {editando ? (
+        <button type="button" class="btn-secondary" disabled={salvando} onClick={excluir}>
+          Tirar do catálogo
+        </button>
+      ) : null}
     </section>
   );
 }

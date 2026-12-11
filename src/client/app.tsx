@@ -20,6 +20,8 @@ import { MensagensView } from "./components/mensagens-view";
 import { MensagemFormView } from "./components/mensagem-form-view";
 import { MensagemDetalheView } from "./components/mensagem-detalhe-view";
 import { AjustesView } from "./components/ajustes-view";
+import { PlanoView } from "./components/plano-view";
+import { RelatoriosView } from "./components/relatorios-view";
 import { Skeleton } from "./components/ui/skeleton";
 import { MODULOS, moduleOf, type Go, type ModuleId, type Screen } from "./screens";
 
@@ -135,12 +137,12 @@ export function App() {
         {screen.id === "pedidos" ? <PedidosView go={go} /> : null}
         {screen.id === "pedido" ? <PedidoDetalheView pedidoId={screen.pedidoId} /> : null}
         {screen.id === "produtos" ? <ProdutosView go={go} /> : null}
-        {screen.id === "produto-novo" ? <ProdutoFormView onSaved={back} /> : null}
-        {screen.id === "produto" ? <ProdutoFormView produtoId={screen.produtoId} onSaved={back} /> : null}
+        {screen.id === "produto-novo" ? <ProdutoFormView onSaved={back} onPlano={() => go({ id: "plano" })} /> : null}
+        {screen.id === "produto" ? <ProdutoFormView produtoId={screen.produtoId} onSaved={back} onPlano={() => go({ id: "plano" })} /> : null}
         {screen.id === "clientes" ? <ClientesView go={go} /> : null}
         {screen.id === "cliente-novo" ? <ClienteFormView onSaved={back} /> : null}
         {screen.id === "cliente" ? <ClienteDetalheView clienteId={screen.clienteId} go={go} /> : null}
-        {screen.id === "caixa" ? <CaixaView /> : null}
+        {screen.id === "caixa" ? <CaixaView go={go} /> : null}
         {screen.id === "vendas" ? <VendasView go={go} /> : null}
         {screen.id === "venda" ? <VendaDetalheView vendaId={screen.vendaId} /> : null}
         {screen.id === "lembretes" ? <LembretesView go={go} /> : null}
@@ -148,6 +150,8 @@ export function App() {
         {screen.id === "mensagens" ? <MensagensView go={go} /> : null}
         {screen.id === "mensagem-nova" ? <MensagemFormView onSaved={back} /> : null}
         {screen.id === "mensagem" ? <MensagemDetalheView mensagemId={screen.mensagemId} onDeleted={back} /> : null}
+        {screen.id === "numeros" ? <RelatoriosView go={go} /> : null}
+        {screen.id === "plano" ? <PlanoView /> : null}
         {screen.id === "ajustes" ? <AjustesView onSair={sair} /> : null}
       </main>
     </div>

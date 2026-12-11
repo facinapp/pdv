@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { mensagemErro } from "../api";
 import { formatBRL, formatPhoneBR, isValidPhoneBR } from "../../shared/format";
 import { FichaLoja } from "./ficha-loja";
+import { MarcaFacin } from "../components/marca-facin";
 import { ErrorState } from "../components/ui/error-state";
 import { Skeleton } from "../components/ui/skeleton";
 
@@ -31,6 +32,9 @@ export function Vitrine() {
   const [whatsapp, setWhatsapp] = useState("");
   const [enderecoLoja, setEnderecoLoja] = useState("");
   const [horario, setHorario] = useState("");
+  const [mostrarMarca, setMostrarMarca] = useState(true);
+  const [marca, setMarca] = useState("Pedido feito com o facin");
+  const [fiscal, setFiscal] = useState("");
   const [produtos, setProdutos] = useState<Produto[]>([]);
   const [carregando, setCarregando] = useState(true);
   const [tentativa, setTentativa] = useState(0);
@@ -62,6 +66,9 @@ export function Vitrine() {
         setWhatsapp(typeof loja.whatsapp === "string" ? loja.whatsapp : "");
         setEnderecoLoja(typeof loja.endereco === "string" ? loja.endereco : "");
         setHorario(typeof loja.horario === "string" ? loja.horario : "");
+        setMostrarMarca(loja.mostrarMarca !== false);
+        setMarca(typeof loja.marca === "string" && loja.marca ? loja.marca : "Pedido feito com o facin");
+        setFiscal(typeof loja.fiscal === "string" ? loja.fiscal : "");
         setProdutos(cardapio.produtos ?? []);
       })
       .catch((e) => {
@@ -159,6 +166,7 @@ export function Vitrine() {
         <button class="btn-primary" style={{ marginTop: 24 }} onClick={() => setPasso("cardapio")}>
           Fazer outro pedido
         </button>
+        <MarcaFacin mostrar={mostrarMarca} texto={marca} />
       </div>
     );
   }
@@ -229,6 +237,7 @@ export function Vitrine() {
         <FichaLoja nome={nome} whatsapp={whatsapp} endereco={enderecoLoja} horario={horario} />
       )}
 
+      {!carregando && !erro && fiscal ? <p class="meta" style={{ marginTop: 12 }}>{fiscal}</p> : null}
       {!carregando && !erro && produtos.length > 0 ? (
         <p class="meta" style={{ marginTop: 16 }}>Escolha os itens e envie o pedido.</p>
       ) : null}
@@ -263,6 +272,8 @@ export function Vitrine() {
           })}
         </section>
       ))}
+
+      {!carregando && !erro ? <MarcaFacin mostrar={mostrarMarca} texto={marca} /> : null}
 
       {cart.length > 0 && (
         <div style={{

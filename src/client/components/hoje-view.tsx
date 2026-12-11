@@ -1,4 +1,4 @@
-import { api, type FilaItem, type Resumo } from "../api";
+import { api, type FilaItem, type PlanoPainel, type Resumo } from "../api";
 import type { Go } from "../screens";
 import { formatBRL } from "../../shared/format";
 import { formaLabel } from "../labels";
@@ -6,14 +6,16 @@ import { useAsync } from "./use-async";
 import { ErrorState } from "./ui/error-state";
 import { Skeleton } from "./ui/skeleton";
 import { Card, CardButton } from "./ui/card";
+import { UsoPlano } from "./uso-plano";
 
 export function HojeView({ go }: { go: Go }) {
   const { data, erro, loading, reload } = useAsync("hoje", async () => {
-    const [resumo, fila] = await Promise.all([
+    const [resumo, fila, plano] = await Promise.all([
       api<Resumo>("GET", "/api/owner/resumo"),
       api<{ fila: FilaItem[] }>("GET", "/api/lembretes"),
+      api<PlanoPainel>("GET", "/api/owner/plano"),
     ]);
-    return { resumo, pendentes: fila.fila.filter((i) => i.status === "pendente").length };
+    return { resumo, plano, pendentes: fila.fila.filter((i) => i.status === "pendente").length };
   });
 
   if (loading) return <Skeleton rows={4} />;
@@ -25,10 +27,14 @@ export function HojeView({ go }: { go: Go }) {
   return (
     <section>
       <h1>Hoje</h1>
+      {data.plano.aviso ? <p class={data.plano.bloqueado ? "banner banner-erro" : "banner banner-aviso"} role="status">{data.plano.aviso}</p> : null}
+      <UsoPlano plano={data.plano} onAbrir={() => go({ id: "plano" })} />
+      <div class="gap-top">
       <Card>
         <p class="kicker">Caixa do dia</p>
         <p class="valor font-mono">{formatBRL(r.caixa_total)}</p>
       </Card>
+      </div>
       <div class="grade gap-top">
         <Card>
           <p class="kicker">Vendas</p>

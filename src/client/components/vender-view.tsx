@@ -117,6 +117,7 @@ export function VenderView({ go }: { go: Go }) {
   return (
     <section>
       <h1>Vender</h1>
+      <p class="meta" style={{ marginTop: -8 }}>Venda de balcão sem nota fiscal, para MEI.</p>
       {ok ? (
         <div class="card" style={{ marginBottom: 16 }}>
           <p class="kicker">Venda fechada</p>

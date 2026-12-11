@@ -80,7 +80,8 @@ test("mensagens: criar campanha manual com {nome} e marcar enviado", async () =>
 
 test("retencao: lista hora de voltar respeita retorno_dias e opt-out", async () => {
   const { req } = setup();
-  // Sem compras recentes suficientes — lista pode estar vazia no piloto fresco
+  const plano = await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) });
+  assert.equal(plano.res.status, 200);
   const lista = await req("/api/retencao/retorno");
   assert.equal(lista.res.status, 200);
   assert.equal(lista.body.retorno_dias, 30);

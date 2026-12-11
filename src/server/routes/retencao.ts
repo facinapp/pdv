@@ -4,6 +4,7 @@ import { requireOwner } from "../lib/auth.ts";
 import { getSettings, nomeExibido } from "../lib/settings.ts";
 import { listarRetorno } from "../lib/retencao.ts";
 import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
+import { exigirPago } from "../lib/plg.ts";
 
 export const retencaoRoutes = new Hono();
 
@@ -18,6 +19,8 @@ function todayISO(): string {
 retencaoRoutes.get("/api/retencao/retorno", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
+  const pago = await exigirPago(tenant);
+  if (!pago.ok) return c.json({ error: pago.error }, 403);
   const settings = await getSettings(tenant);
   const shopName = await nomeExibido(tenant, c.env?.FACIN_SHOP_NAME);
   const rows = await listarRetorno(tenant, settings.retorno_dias, todayISO());

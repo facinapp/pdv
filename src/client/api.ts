@@ -102,6 +102,36 @@ export interface LojaPublica {
   nome: string;
   whatsapp: string;
   endereco: string;
+  mostrarMarca?: boolean;
+  marca?: string;
+  fiscal?: string;
+}
+
+export interface PlanoPainel {
+  plano: "gratis" | "pago";
+  mes: string;
+  uso: number;
+  teto: number;
+  ilimitado: boolean;
+  emCarencia: boolean;
+  bloqueado: boolean;
+  carenciaAte: string;
+  carenciaTexto: string;
+  aviso: string;
+  mostrarMarca: boolean;
+  marca: string;
+  usuariosInclusos: number;
+  usuariosExtras: number;
+  pontosExtras: number;
+  ciclo: string;
+  proposta: {
+    aviso: string;
+    mensal: string;
+    anualPorMes: string;
+    usuarioExtra: string;
+    pontoExtra: string;
+  };
+  fiscal: string;
 }
 
 export interface Produto {

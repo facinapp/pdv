@@ -9,6 +9,7 @@ import {
   ownerHasPin, accessConfigured,
 } from "../lib/auth.ts";
 import { nomeExibido } from "../lib/settings.ts";
+import { autorizarNovoProduto, registrarProduto } from "../lib/plg.ts";
 import { criarVenda, cancelarVenda } from "../lib/vendas.ts";
 import { atualizarStatusPedido, getPedido, listPedidos } from "../lib/pedidos.ts";
 import { caixaDoDia, registrarMovimento, resumoDoDia } from "../lib/caixa.ts";
@@ -261,6 +262,8 @@ ownerRoutes.post("/api/owner/produtos", async (c) => {
   }
   const price = Number(body.price ?? 0);
   if (!Number.isFinite(price) || price < 0) return c.json({ error: "Preço inválido." }, 400);
+  const liberado = await autorizarNovoProduto(tenant);
+  if (!liberado.ok) return c.json({ error: liberado.error }, 403);
   const stock = Math.max(0, Math.floor(Number(body.stock ?? 0)));
   const res = await run(
     `INSERT INTO produtos (tenant_id, name, description, category, price, cost, stock, estoque_minimo, ativo)
@@ -276,7 +279,9 @@ ownerRoutes.post("/api/owner/produtos", async (c) => {
       Math.max(0, Math.floor(Number(body.estoque_minimo ?? 5))),
     ],
   );
-  const produto = await get("SELECT * FROM produtos WHERE id = ? AND tenant_id = ?", [Number(res.lastInsertRowid), tenant]);
+  const produtoId = Number(res.lastInsertRowid);
+  await registrarProduto(tenant, produtoId);
+  const produto = await get("SELECT * FROM produtos WHERE id = ? AND tenant_id = ?", [produtoId, tenant]);
   return c.json({ ok: true, produto }, 201);
 });
 
@@ -306,6 +311,16 @@ ownerRoutes.put("/api/owner/produtos/:id", async (c) => {
   );
   const produto = await get("SELECT * FROM produtos WHERE id = ? AND tenant_id = ?", [id, tenant]);
   return c.json({ ok: true, produto });
+});
+
+ownerRoutes.delete("/api/owner/produtos/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const existing = await get("SELECT id FROM produtos WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  if (!existing) return c.json({ error: "Produto não encontrado." }, 404);
+  await run("DELETE FROM produtos WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  return c.json({ ok: true });
 });
 
 /* ---------- Clientes ---------- */

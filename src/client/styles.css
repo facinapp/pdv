@@ -270,3 +270,23 @@ body {
   font-size: 0.95rem;
   color: var(--color-text-secondary);
 }
+.marca-linha {
+  margin: 18px 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  text-align: center;
+}
+.uso-trilho {
+  height: 8px;
+  margin-top: 12px;
+  border-radius: 999px;
+  background: var(--color-subtle);
+  overflow: hidden;
+}
+.uso-barra { height: 100%; background: var(--color-brand); border-radius: 999px; }
+.uso-barra.aviso { background: var(--color-warn-border); }
+.uso-barra.bloqueado { background: var(--color-error-border); }
+.banner-aviso { background: var(--color-warn-bg); color: var(--color-warn-text); }
+.proposta { background: var(--color-tint); border-color: transparent; }
+.recurso-pago { border-color: var(--color-border-strong); }
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

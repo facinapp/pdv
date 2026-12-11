@@ -11,6 +11,8 @@ import { lembretesRoutes } from "./routes/lembretes.ts";
 import { retencaoRoutes } from "./routes/retencao.ts";
 import { mensagensRoutes } from "./routes/mensagens.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
+import { planoRoutes } from "./routes/plano.ts";
+import { ensurePlg } from "./lib/plg.ts";
 
 export type Env = {
   Bindings: {
@@ -56,6 +58,7 @@ export function createApp(): Hono<Env> {
     }
     c.set("tenantId", resolveTenantId(c as never));
     await ensureSeeded();
+    await ensurePlg();
     await next();
   });
 
@@ -78,6 +81,7 @@ export function createApp(): Hono<Env> {
 
   app.get("/api/health", (c) => c.json({ ok: true, app: "facin-pdv" }));
   registerPrivacidadeRoute(app as never);
+  app.route("/", planoRoutes);
   app.route("/", publicRoutes);
   app.route("/", ownerRoutes);
   app.route("/", authRoutes);

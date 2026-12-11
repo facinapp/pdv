@@ -10,6 +10,8 @@ import { criarPedido } from "../lib/pedidos.ts";
 import { ensureSeeded, listProdutos } from "../seed.ts";
 import { carregarPedidoFila, gerarFilaParaPedido } from "../lib/lembretes.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
+import { MARCA_PUBLICA } from "../lib/plg-config.ts";
+import { mostrarMarca } from "../lib/plg.ts";
 
 export const publicRoutes = new Hono();
 
@@ -36,6 +38,9 @@ publicRoutes.get("/api/public/loja", async (c) => {
     whatsapp,
     endereco: settings.endereco,
     pix: { configurado: pix.configurado },
+    mostrarMarca: await mostrarMarca(tenant),
+    marca: MARCA_PUBLICA,
+    fiscal: "Venda sem nota fiscal, para MEI.",
   });
 });
 
