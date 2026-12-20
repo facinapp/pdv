@@ -4,8 +4,10 @@ import { useAsync } from "./use-async";
 import { ErrorState } from "./ui/error-state";
 import { Skeleton } from "./ui/skeleton";
 import { UsoPlano } from "./uso-plano";
+import { AssinarThelinkpays, useThelinkpays } from "./assinar-thelinkpays";
 
 export function PlanoView({ onMudou }: { onMudou?: () => void }) {
+  const tlp = useThelinkpays();
   const { data, erro, loading, reload, setData } = useAsync("plano", () => api<PlanoPainel>("GET", "/api/owner/plano"));
   const [erroForm, setErroForm] = useState("");
   const [ok, setOk] = useState("");
@@ -51,6 +53,7 @@ export function PlanoView({ onMudou }: { onMudou?: () => void }) {
         <p class="meta">A entrada continua na conta do dono. A anotação não cria senha nova e não cobra ninguém.</p>
       </div>
 
+      {!tlp?.ligado && (<>
       <div class="card proposta">
         <p class="kicker">{data.proposta.aviso}</p>
         <p style={{ margin: "8px 0 0", fontWeight: 650 }}>Plano pago {data.proposta.mensal} por mês</p>
@@ -58,10 +61,12 @@ export function PlanoView({ onMudou }: { onMudou?: () => void }) {
         <p class="meta">Usuário extra {data.proposta.usuarioExtra} por mês. Segundo ponto {data.proposta.pontoExtra} por mês.</p>
         <p class="meta">Vendas não têm teto. O grátis cabe 100 produtos ativos no catálogo.</p>
       </div>
-
+      </>)}
+<AssinarThelinkpays estado={tlp} />
       {erroForm ? <p class="banner banner-erro" role="alert">{erroForm}</p> : null}
       {ok ? <p class="banner banner-ok">{ok}</p> : null}
 
+      {!tlp?.ligado && (<>
       {data.plano === "gratis" ? (
         <div class="duo">
           <button type="button" class="btn-primary" disabled={busy} onClick={() => salvar({ plano: "pago", ciclo: "mensal" }, "Plano pago anotado, sem cobrança.")}>
@@ -101,6 +106,7 @@ export function PlanoView({ onMudou }: { onMudou?: () => void }) {
           {data.pontosExtras > 0 ? "Tirar ponto" : "2º ponto"}
         </button>
       </div>
+      </>)}
     </section>
   );
 }
