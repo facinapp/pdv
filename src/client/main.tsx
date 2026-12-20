@@ -3,6 +3,9 @@ import { App } from "./app";
 import { Landing } from "./public/landing";
 import { Vitrine } from "./public/vitrine";
 import "./styles.css";
+import { voltarDoThelinkpays } from "./components/assinar-thelinkpays";
+
+void voltarDoThelinkpays();
 
 // Superfícies:
 //   /          landing do PDV

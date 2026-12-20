@@ -13,6 +13,8 @@ import { mensagensRoutes } from "./routes/mensagens.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
 import { planoRoutes } from "./routes/plano.ts";
 import { ensurePlg } from "./lib/plg.ts";
+import { configurarThelinkpays } from "./lib/thelinkpays.ts";
+import { thelinkpaysRoutes } from "./routes/thelinkpays.ts";
 
 export type Env = {
   Bindings: {
@@ -57,6 +59,7 @@ export function createApp(): Hono<Env> {
       bindDatabase(d1Database(c.env.DB));
     }
     c.set("tenantId", resolveTenantId(c as never));
+    configurarThelinkpays(c.env as never);
     await ensureSeeded();
     await ensurePlg();
     await next();
@@ -81,6 +84,7 @@ export function createApp(): Hono<Env> {
 
   app.get("/api/health", (c) => c.json({ ok: true, app: "facin-pdv" }));
   registerPrivacidadeRoute(app as never);
+  app.route("/", thelinkpaysRoutes as never);
   app.route("/", planoRoutes);
   app.route("/", publicRoutes);
   app.route("/", ownerRoutes);
