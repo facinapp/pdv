@@ -37,7 +37,7 @@ test("API: seed do piloto carrega cardápio de lanchonete", async () => {
   assert.ok(loja.body.nome);
 });
 
-test("API: pedido público cria PED-N com termo e baixa estoque", async () => {
+test("API: pedido público cria PED-N com termo e só baixa estoque quando o dono confirma", async () => {
   const { req } = setup();
   const before = await req("/api/owner/produtos");
   const stockAntes = before.body.produtos.find((p: any) => p.id === 1).stock;
@@ -47,6 +47,12 @@ test("API: pedido público cria PED-N com termo e baixa estoque", async () => {
   assert.equal(body.pedido.status, "aberto");
   assert.equal(body.pedido.total, 18.9);
   assert.equal(body.pix_payload, "");
+  const naoConfirmado = await req("/api/owner/produtos");
+  assert.equal(naoConfirmado.body.produtos.find((p: any) => p.id === 1).stock, stockAntes);
+  const confirma = await req(`/api/owner/pedidos/${body.pedido.id}/status`, {
+    method: "PATCH", body: JSON.stringify({ status: "preparo" }),
+  });
+  assert.equal(confirma.res.status, 200);
   const after = await req("/api/owner/produtos");
   assert.equal(after.body.produtos.find((p: any) => p.id === 1).stock, stockAntes - 1);
   const meus = await req("/api/public/meus-pedidos?telefone=(81) 99999-8888&codigo=PED-1");
@@ -72,11 +78,15 @@ test("API: pedido rejeita telefone sem DDD, termo e estoque insuficiente", async
     method: "POST", body: PEDIDO({ itens: [{ produto_id: 1, quantidade: 999 }] }),
   });
   assert.equal(tooMuch.res.status, 400);
-  // Dentro do teto, mas sem estoque (Brownie tem 20): 409.
+  // Dentro do teto, mas sem estoque (Brownie tem 20, 15 já confirmados): 409.
   const primeiro = await req("/api/public/pedidos", {
     method: "POST", body: PEDIDO({ itens: [{ produto_id: 15, quantidade: 15 }] }),
   });
   assert.equal(primeiro.res.status, 201);
+  const confirma = await req(`/api/owner/pedidos/${primeiro.body.pedido.id}/status`, {
+    method: "PATCH", body: JSON.stringify({ status: "preparo" }),
+  });
+  assert.equal(confirma.res.status, 200);
   const semEstoque = await req("/api/public/pedidos", {
     method: "POST", body: PEDIDO({ itens: [{ produto_id: 15, quantidade: 15 }] }),
   });
@@ -122,6 +132,9 @@ test("API: cancelar pedido devolve estoque", async () => {
   const { req } = setup();
   const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO({ itens: [{ produto_id: 6, quantidade: 3 }] }) });
   assert.equal(created.res.status, 201);
+  await req(`/api/owner/pedidos/${created.body.pedido.id}/status`, {
+    method: "PATCH", body: JSON.stringify({ status: "preparo" }),
+  });
   const mid = await req("/api/owner/produtos");
   assert.equal(mid.body.produtos.find((p: any) => p.id === 6).stock, 47);
   const cancel = await req(`/api/owner/pedidos/${created.body.pedido.id}/status`, {

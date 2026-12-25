@@ -47,20 +47,26 @@ O que o app garante hoje (testes em `src/server/seguranca.test.ts`):
 - `/api/owner/setup` só cria o primeiro PIN do piloto `default` numa
   instalação nova; uma loja cadastrada cria o PIN logada na conta.
 - Login com Google só com o `id_token` conferido no Google
-  (`GOOGLE_CLIENT_ID`; sem ele, 503).
-- Limite de tentativas no PIN, na senha e no cadastro (`core/limite.ts`);
-  PIN e senha em PBKDF2.
-- Pedido público com limite por IP em cada loja (10/hora) e pelo total da
-  loja (60/hora), no máximo 20 unidades por produto, 30 produtos e 100
-  unidades por pedido, e só para loja que existe. A baixa de estoque nunca
-  vende o que não tem.
+  (`GOOGLE_CLIENT_ID`; sem ele, 503), e liga só pelo `google_sub`: e-mail já
+  cadastrado com senha responde 409 (entrar com a senha).
+- Limite de tentativas no PIN, na senha e no cadastro (`core/limite.ts`,
+  `tentar`: conta antes de conferir, atômico, bloqueio seguido dobra); PIN e
+  senha em PBKDF2.
+- Pedido público não baixa estoque: o estoque só baixa quando o dono
+  confirma o pedido (aberto -> preparo). Limite só por IP em cada loja
+  (10/hora, sem teto da loja inteira), no máximo 3 pedidos abertos por
+  telefone, 20 unidades por produto, 30 produtos e 100 unidades por pedido.
+  Acompanhar pedido com código e telefone, 10 consultas por IP em 15 min.
+  Endereço sem loja dá 404 em toda rota pública. A vitrine não mostra custo
+  nem estoque exato.
 - Plano pago só pelo thelinkpays ou pelo suporte (`/api/suporte/plano`, com
   `FACIN_SUPORTE_TOKEN`); o dono não marca o pago pelo painel.
 - Pix e WhatsApp de cada loja em Ajustes; `FACIN_PIX_*`, `FACIN_WHATSAPP` e
   `FACIN_SHOP_NAME` só valem para o piloto `default`.
 - `VND-N` e `PED-N` de contador atômico; JOINs filtram `tenant_id` dos dois
   lados; troca de endereço uma vez só, antes do plano pago, levando todas as
-  tabelas da loja.
+  tabelas da loja, e recusada (409) se o endereço novo tem dado em qualquer
+  tabela: nunca apaga outra loja.
 
 Migração a aplicar no D1 que já existe, **antes** do merge (cada merge
 publica): `wrangler d1 migrations apply db-pdv --remote`

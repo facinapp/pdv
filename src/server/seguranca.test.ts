@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
 import { validatePixPayload } from "./core/pix.ts";
-import { MAX_ITENS_PEDIDO, MAX_QTD_POR_PRODUTO } from "./lib/pedidos.ts";
+import { MAX_ABERTOS_POR_TELEFONE, MAX_ITENS_PEDIDO, MAX_QTD_POR_PRODUTO } from "./lib/pedidos.ts";
 
 // Proteções antes da venda no thelinkpays: um estranho que se cadastra nunca
 // alcança os dados de outra loja, e ninguém esvazia o estoque de uma loja
@@ -45,9 +45,12 @@ async function produtoDa(req: Req, tenant: string, nome = "X-Burger"): Promise<n
 }
 
 let ips = 0;
+let fones = 0;
+/** Telefone diferente a cada pedido (o teto por telefone tem teste próprio). */
+const foneNovo = () => `(81) 9${String(1000 + (++fones % 9000))}-${String(1000 + (fones % 9000))}`;
 function pedido(produtoId: number, over: Record<string, unknown> = {}) {
   return {
-    nome: "Cliente Teste", telefone: "(81) 98888-7777", tipo: "retirada", termo_aceito: true,
+    nome: "Cliente Teste", telefone: foneNovo(), tipo: "retirada", termo_aceito: true,
     forma_pagamento: "pix", itens: [{ produto_id: produtoId, quantidade: 1 }], ...over,
   };
 }
@@ -258,10 +261,13 @@ test("pedido público: teto de quantidade, de linhas e loja que não existe", as
   assert.equal(orfaos.n, 0);
 });
 
-test("pedido público: limite por IP e pelo total da loja (429)", async () => {
+test("pedido público: limite só por IP (contado antes, inclusive o recusado); sem teto da loja", async () => {
   const { req } = setup();
   const mesmoIp = { "cf-connecting-ip": "198.51.100.200" };
-  for (let i = 0; i < 10; i++) {
+  // Pedido recusado (produto que não existe) também conta.
+  const ruim = await req("POST", "/api/public/pedidos", pedido(99999), mesmoIp);
+  assert.equal(ruim.status, 400);
+  for (let i = 0; i < 9; i++) {
     const r = await req("POST", "/api/public/pedidos", pedido(12), mesmoIp);
     assert.equal(r.status, 201, JSON.stringify(r.body));
   }
@@ -272,13 +278,137 @@ test("pedido público: limite por IP e pelo total da loja (429)", async () => {
   const loja = await criarLoja(req, "Loja Vizinha");
   const vizinha = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(await produtoDa(req, loja.tenant, "Água Mineral")), mesmoIp);
   assert.equal(vizinha.status, 201);
-  // Trocando de IP, o total da loja na hora para em 60.
-  for (let i = 0; i < 50; i++) {
+  // Muitos IPs não travam a loja: não há teto da loja inteira (era 60/h e
+  // deixava qualquer um de fora derrubar os pedidos da loja por 1 hora).
+  for (let i = 0; i < 70; i++) {
     const r = await req("POST", "/api/public/pedidos", pedido(12), { "cf-connecting-ip": `10.0.${i}.1` });
     assert.equal(r.status, 201, `pedido ${i}: ${JSON.stringify(r.body)}`);
   }
-  const lojaCheia = await req("POST", "/api/public/pedidos", pedido(12), { "cf-connecting-ip": "10.9.9.9" });
-  assert.equal(lojaCheia.status, 429);
+  const cliente = await req("POST", "/api/public/pedidos", pedido(12), { "cf-connecting-ip": "10.9.9.9" });
+  assert.equal(cliente.status, 201);
+});
+
+test("pedido público: rajada em paralelo do mesmo IP não passa do limite", async () => {
+  const { req, sqlite } = setup();
+  const ip = { "cf-connecting-ip": "198.51.100.77" };
+  const rajada = await Promise.all(Array.from({ length: 30 }, () => req("POST", "/api/public/pedidos", pedido(12), ip)));
+  const aceitos = rajada.filter((r) => r.status === 201).length;
+  assert.ok(aceitos <= 10, `aceitos: ${aceitos}`);
+  assert.ok(rajada.filter((r) => r.status === 429).length >= 20);
+  const n = sqlite.prepare("SELECT COUNT(*) as n FROM pedidos WHERE tenant_id = 'default'").get() as { n: number };
+  assert.equal(n.n, aceitos);
+});
+
+test("pedido público: não segura nem zera o estoque; só baixa quando o dono confirma", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarLoja(req, "Loja Estoque");
+  const produtos = sqlite.prepare("SELECT id, stock FROM produtos WHERE tenant_id = ? ORDER BY id").all(loja.tenant) as { id: number; stock: number }[];
+  const antes = produtos.reduce((t, p) => t + p.stock, 0);
+  // O ataque da revisão: pedidos cheios (20 por produto, até 100 unidades)
+  // de vários IPs. Antes zerava o catálogo com 7 pedidos.
+  let feitos = 0;
+  for (let i = 0; i < 12; i++) {
+    const itens = produtos.slice((i * 5) % 15, ((i * 5) % 15) + 5).map((p) => ({ produto_id: p.id, quantidade: Math.min(20, p.stock) }));
+    const r = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(0, { itens }), ipNovo());
+    if (r.status === 201) feitos++;
+  }
+  assert.ok(feitos >= 10);
+  const depois = (sqlite.prepare("SELECT SUM(stock) as s FROM produtos WHERE tenant_id = ?").get(loja.tenant) as { s: number }).s;
+  assert.equal(depois, antes);
+  // O dono confirma um: agora baixa. Cancelar devolve; cancelar um não
+  // confirmado não mexe no estoque.
+  const lista = await req("GET", "/api/owner/pedidos", undefined, loja.auth);
+  const [p1, p2] = lista.body.pedidos as { id: number }[];
+  const conf = await req("PATCH", `/api/owner/pedidos/${p1.id}/status`, { status: "preparo" }, loja.auth);
+  assert.equal(conf.status, 200, JSON.stringify(conf.body));
+  const itensP1 = sqlite.prepare("SELECT SUM(quantidade) as q FROM pedido_itens WHERE pedido_id = ?").get(p1.id) as { q: number };
+  const aposConfirmar = (sqlite.prepare("SELECT SUM(stock) as s FROM produtos WHERE tenant_id = ?").get(loja.tenant) as { s: number }).s;
+  assert.equal(aposConfirmar, antes - itensP1.q);
+  await req("PATCH", `/api/owner/pedidos/${p2.id}/status`, { status: "cancelado" }, loja.auth);
+  assert.equal((sqlite.prepare("SELECT SUM(stock) as s FROM produtos WHERE tenant_id = ?").get(loja.tenant) as { s: number }).s, aposConfirmar);
+  await req("PATCH", `/api/owner/pedidos/${p1.id}/status`, { status: "cancelado" }, loja.auth);
+  assert.equal((sqlite.prepare("SELECT SUM(stock) as s FROM produtos WHERE tenant_id = ?").get(loja.tenant) as { s: number }).s, antes);
+  // Faltou estoque na confirmação: o pedido continua aberto e nada baixa.
+  const agua = sqlite.prepare("SELECT id FROM produtos WHERE tenant_id = ? AND name = 'Brownie'").get(loja.tenant) as { id: number };
+  const ped = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(agua.id, { itens: [{ produto_id: agua.id, quantidade: 5 }] }), ipNovo());
+  assert.equal(ped.status, 201);
+  sqlite.prepare("UPDATE produtos SET stock = 2 WHERE id = ?").run(agua.id);
+  const falta = await req("PATCH", `/api/owner/pedidos/${ped.body.pedido.id}/status`, { status: "preparo" }, loja.auth);
+  assert.equal(falta.status, 400);
+  assert.match(falta.body.error, /Estoque insuficiente/);
+  assert.equal((sqlite.prepare("SELECT stock FROM produtos WHERE id = ?").get(agua.id) as { stock: number }).stock, 2);
+  assert.equal((sqlite.prepare("SELECT status FROM pedidos WHERE id = ?").get(ped.body.pedido.id) as { status: string }).status, "aberto");
+});
+
+test("pedido público: teto de pedidos abertos por telefone", async () => {
+  const { req } = setup();
+  const fone = "(81) 97000-1234";
+  for (let i = 0; i < MAX_ABERTOS_POR_TELEFONE; i++) {
+    const r = await req("POST", "/api/public/pedidos", pedido(12, { telefone: fone }), ipNovo());
+    assert.equal(r.status, 201);
+  }
+  const demais = await req("POST", "/api/public/pedidos", pedido(12, { telefone: fone }), ipNovo());
+  assert.equal(demais.status, 429);
+  assert.match(demais.body.error, /esperando a loja confirmar/);
+});
+
+test("pedido público: recusado não cria cliente; telefone de cliente não troca o nome dele", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarLoja(req, "Loja Clientes");
+  sqlite.prepare("INSERT INTO clientes (tenant_id, name, phone) VALUES (?, 'Maria Real', '(81) 96000-0001')").run(loja.tenant);
+  const ruim = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(999999, { telefone: "(81) 96000-0002" }), ipNovo());
+  assert.equal(ruim.status, 400);
+  const criados = sqlite.prepare("SELECT COUNT(*) as n FROM clientes WHERE tenant_id = ? AND phone = '(81) 96000-0002'").get(loja.tenant) as { n: number };
+  assert.equal(criados.n, 0);
+  const produto = await produtoDa(req, loja.tenant, "Água Mineral");
+  const r = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(produto, { nome: "Impostor", telefone: "(81) 96000-0001" }), ipNovo());
+  assert.equal(r.status, 201);
+  const maria = sqlite.prepare("SELECT name FROM clientes WHERE tenant_id = ? AND phone = '(81) 96000-0001'").get(loja.tenant) as { name: string };
+  assert.equal(maria.name, "Maria Real");
+});
+
+test("vitrine: não mostra custo, estoque mínimo nem o estoque exato", async () => {
+  const { req } = setup();
+  const r = await req("GET", "/api/public/produtos");
+  assert.equal(r.status, 200);
+  const p = r.body.produtos[0] as Record<string, unknown>;
+  assert.equal(p.cost, undefined);
+  assert.equal(p.estoque_minimo, undefined);
+  assert.equal(p.stock, undefined);
+  assert.equal(p.disponivel, true);
+  const semEstoque = await req("POST", "/api/public/pedidos", pedido(15, { itens: [{ produto_id: 15, quantidade: 20 }] }), ipNovo());
+  assert.equal(semEstoque.status, 201);
+});
+
+test("acompanhar pedido: limite por IP contra varredura de códigos", async () => {
+  const { req } = setup();
+  const ip = { "cf-connecting-ip": "198.51.100.33" };
+  for (let i = 1; i <= 10; i++) {
+    const r = await req("GET", `/api/public/meus-pedidos?telefone=(81) 98888-7777&codigo=PED-${i}`, undefined, ip);
+    assert.equal(r.status, 200);
+  }
+  const bloqueado = await req("GET", "/api/public/meus-pedidos?telefone=(81) 98888-7777&codigo=PED-11", undefined, ip);
+  assert.equal(bloqueado.status, 429);
+});
+
+test("público: endereço sem loja dá 404 e não grava nada", async () => {
+  const { req, sqlite } = setup();
+  for (const rota of ["/api/public/loja", "/api/public/produtos", "/api/public/meus-pedidos?telefone=(81) 98888-7777&codigo=PED-1"]) {
+    const sep = rota.includes("?") ? "&" : "?";
+    const r = await req("GET", `${rota}${sep}tenant=nao-existe`);
+    assert.equal(r.status, 404, rota);
+  }
+  const plano = sqlite.prepare("SELECT COUNT(*) as n FROM tenant_plano WHERE tenant_id = 'nao-existe'").get() as { n: number };
+  assert.equal(plano.n, 0);
+});
+
+test("limite: 30 PINs errados em paralelo, no máximo 5 chegam a conferir", async () => {
+  const { req } = setup();
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "1234" })).status, 200);
+  const rajada = await Promise.all(Array.from({ length: 30 }, (_, i) =>
+    req("POST", "/api/owner/login", { pin: String(5000 + i) }, { "cf-connecting-ip": `192.0.2.${i}` })));
+  const conferidos = rajada.filter((r) => r.status !== 429).length;
+  assert.ok(conferidos <= 5, `conferidos: ${conferidos}`);
 });
 
 test("plano: o dono não marca o pago; suporte só com o segredo", async () => {
@@ -302,8 +432,9 @@ test("slug: troca uma vez, leva plano e uso junto, e não troca no plano pago", 
   const { req, sqlite } = setup({ FACIN_SUPORTE_TOKEN: "segredo-suporte" });
   const loja = await criarLoja(req, "Loja Endereco");
   await req("GET", "/api/owner/plano", undefined, loja.auth);
-  // Visita pública ao endereço novo antes da troca não pode travar a troca.
-  await req("GET", "/api/public/loja?tenant=endereco-novo");
+  // Plano grátis solto que uma visita antiga à vitrine criou para o endereço
+  // novo: é a única linha que a troca pode apagar.
+  sqlite.prepare("INSERT INTO tenant_plano (tenant_id, plano, origem) VALUES ('endereco-novo', 'gratis', 'manual')").run();
   const troca = await req("POST", "/api/auth/slug", { slug: "endereco-novo" }, loja.auth);
   assert.equal(troca.status, 200, JSON.stringify(troca.body));
   const plano = sqlite.prepare("SELECT COUNT(*) as n FROM tenant_plano WHERE tenant_id = ?").get(loja.tenant) as { n: number };
@@ -316,4 +447,71 @@ test("slug: troca uma vez, leva plano e uso junto, e não troca no plano pago", 
   await req("POST", `/api/suporte/plano?tenant=${paga.tenant}`, { plano: "pago" }, { "x-facin-suporte": "segredo-suporte" });
   const naPaga = await req("POST", "/api/auth/slug", { slug: "paga-nova" }, paga.auth);
   assert.equal(naPaga.status, 403);
+});
+
+/** Loja antiga (setup de PIN / modo piloto): acesso e dados, sem linha em `tenants`. */
+function lojaOrfa(sqlite: ReturnType<typeof setup>["sqlite"], slug: string) {
+  sqlite.prepare("INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, 'hash-antigo', 'segredo-antigo')").run(slug);
+  sqlite.prepare("INSERT INTO clientes (tenant_id, name, phone) VALUES (?, 'Cliente Antigo', '(81) 95555-0000')").run(slug);
+  sqlite.prepare("INSERT INTO produtos (tenant_id, name, price, stock) VALUES (?, 'Produto Antigo', 5, 7)").run(slug);
+  const contar = () => ["owner_auth", "clientes", "produtos"].map((t) =>
+    (sqlite.prepare(`SELECT COUNT(*) as n FROM ${t} WHERE tenant_id = ?`).get(slug) as { n: number }).n);
+  return contar;
+}
+
+test("slug: loja antiga sem linha em tenants não é apagada nem tomada pela troca (409)", async () => {
+  const { req, sqlite } = setup();
+  const contar = lojaOrfa(sqlite, "loja-antiga");
+  const novo = await criarLoja(req, "Loja Nova");
+  const troca = await req("POST", "/api/auth/slug", { slug: "loja-antiga" }, novo.auth);
+  assert.equal(troca.status, 409);
+  assert.deepEqual(contar(), [1, 1, 1]);
+  const segredo = sqlite.prepare("SELECT jwt_secret FROM owner_auth WHERE tenant_id = 'loja-antiga'").get() as { jwt_secret: string };
+  assert.equal(segredo.jwt_secret, "segredo-antigo");
+  // Endereço com qualquer dado (ex.: só vendas) também é recusado.
+  sqlite.prepare("INSERT INTO vendas (tenant_id, identifier, total) VALUES ('so-vendas', 'VND-900', 1)").run();
+  const soVendas = await req("POST", "/api/auth/slug", { slug: "so-vendas" }, novo.auth);
+  assert.equal(soVendas.status, 409);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) as n FROM vendas WHERE tenant_id = 'so-vendas'").get() as { n: number }).n, 1);
+});
+
+test("cadastro: nome de loja antiga não recebe o endereço nem o segredo dela", async () => {
+  const { req, sqlite } = setup();
+  const contar = lojaOrfa(sqlite, "loja-antiga");
+  const r = await req("POST", "/api/auth/cadastro", { email: "novo@loja.com", senha: "senha123", nome_loja: "Loja Antiga" }, ipNovo());
+  assert.equal(r.status, 201);
+  assert.notEqual(r.body.tenant, "loja-antiga");
+  assert.deepEqual(contar(), [1, 1, 1]);
+  // O token novo não abre a loja antiga.
+  const tentativa = await req("GET", "/api/owner/clientes", undefined, {
+    authorization: `Bearer ${r.body.token}`, "x-facin-tenant": "loja-antiga",
+  });
+  assert.equal(tentativa.status, 401);
+});
+
+test("google: e-mail cadastrado com senha não entra nem liga pelo Google (409)", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { req, sqlite } = setup({ GOOGLE_CLIENT_ID: "cliente.apps.googleusercontent.com" });
+  // O atacante cadastra o e-mail da vítima com a própria senha.
+  const atacante = await criarLoja(req, "Loja do Atacante");
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    aud: "cliente.apps.googleusercontent.com", iss: "https://accounts.google.com", email_verified: "true",
+    exp: String(Math.floor(Date.now() / 1000) + 600), email: atacante.email, sub: "sub-da-vitima", name: "Vítima",
+  }), { status: 200 })) as typeof fetch;
+  const r = await req("POST", "/api/auth/google", { id_token: "token-valido" }, ipNovo());
+  assert.equal(r.status, 409);
+  assert.equal(r.body.token, undefined);
+  const conta = sqlite.prepare("SELECT google_sub FROM tenant_contas WHERE email = ?").get(atacante.email) as { google_sub: string };
+  assert.equal(conta.google_sub, "");
+  // Conta criada pelo Google entra de novo pelo google_sub.
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    aud: "cliente.apps.googleusercontent.com", iss: "https://accounts.google.com", email_verified: "true",
+    exp: String(Math.floor(Date.now() / 1000) + 600), email: "so-google@loja.com", sub: "sub-google", name: "Loja Google",
+  }), { status: 200 })) as typeof fetch;
+  const primeira = await req("POST", "/api/auth/google", { id_token: "token-valido" }, ipNovo());
+  assert.equal(primeira.status, 201);
+  const segunda = await req("POST", "/api/auth/google", { id_token: "token-valido" }, ipNovo());
+  assert.equal(segunda.status, 200);
+  assert.equal(segunda.body.tenant, primeira.body.tenant);
 });

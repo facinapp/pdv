@@ -9,7 +9,8 @@
 --
 -- Status do pedido:
 --   aberto -> preparo -> pronto -> entregue
---   aberto/preparo/pronto -> cancelado (devolve estoque)
+--   aberto/preparo/pronto -> cancelado (devolve o estoque que já baixou)
+-- Pedido da vitrine só baixa estoque quando o dono confirma (-> preparo).
 CREATE TABLE IF NOT EXISTS _meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
@@ -124,7 +125,11 @@ CREATE TABLE IF NOT EXISTS pedidos (
   pix_confirmado INTEGER NOT NULL DEFAULT 0,
   termo_aceito INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now'))
+  updated_at TEXT DEFAULT (datetime('now')),
+  -- 1 = o estoque deste pedido já foi baixado. O pedido da vitrine nasce com
+  -- 0 e só baixa quando o dono confirma (aberto -> preparo). O padrão é 1
+  -- porque os pedidos antigos já baixaram ao serem feitos (lib/pedidos.ts).
+  estoque_baixado INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_pedidos_tenant ON pedidos(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_pedidos_tenant_status ON pedidos(tenant_id, status);

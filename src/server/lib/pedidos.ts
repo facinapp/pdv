@@ -1,5 +1,12 @@
 /**
  * Pedidos — do cardápio público e do painel. Status e estoque.
+ *
+ * Estoque do pedido público: o pedido da vitrine NÃO baixa estoque quando é
+ * feito. Ele fica `aberto` com `estoque_baixado = 0` e o estoque só baixa
+ * quando o dono confirma (aberto -> preparo). Assim, pedidos falsos de fora
+ * não seguram nem zeram o estoque: o pior que fazem é aparecer na lista para
+ * o dono recusar. Se na confirmação faltar estoque, o dono vê o aviso e
+ * cancela ou ajusta. Cancelar só devolve o que foi baixado.
  */
 import { get, query, run } from "../db.ts";
 import { nextPedidoIdentifier } from "./identifiers.ts";
@@ -27,13 +34,15 @@ export interface ItemPedidoInput {
 }
 
 /**
- * Teto do pedido público (vitrine /p/<slug>): cada pedido baixa estoque real
- * na hora, então um estranho não pode reservar o estoque inteiro num pedido.
- * Pedido maior a loja faz pelo painel ou pelo WhatsApp.
+ * Teto do pedido público (vitrine /p/<slug>). O pedido não reserva estoque
+ * (só na confirmação do dono), mas um pedido gigante ainda atrapalha a lista
+ * do dono. Pedido maior a loja faz pelo painel ou pelo WhatsApp.
  */
 export const MAX_ITENS_PEDIDO = 30;
 export const MAX_QTD_POR_PRODUTO = 20;
 export const MAX_UNIDADES_PEDIDO = 100;
+/** Pedidos da vitrine esperando a loja confirmar, por telefone. */
+export const MAX_ABERTOS_POR_TELEFONE = 3;
 
 /** Confere os tetos do pedido público. Devolve a mensagem de erro, ou "" se passa. */
 export function validarPedidoPublico(itens: unknown): string {
@@ -95,25 +104,8 @@ export async function criarPedido(input: CriarPedidoInput): Promise<{
   }
 
   const phone = formatPhoneBR(telefoneRaw);
-  let clienteId = 0;
-  const existing = await get<{ id: number }>(
-    "SELECT id FROM clientes WHERE tenant_id = ? AND phone = ?",
-    [tenant, phone],
-  );
-  if (existing) {
-    clienteId = existing.id;
-    await run(
-      "UPDATE clientes SET name = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-      [nome, clienteId, tenant],
-    );
-  } else {
-    const res = await run(
-      "INSERT INTO clientes (tenant_id, name, phone) VALUES (?, ?, ?)",
-      [tenant, nome, phone],
-    );
-    clienteId = Number(res.lastInsertRowid);
-  }
-
+  // Tudo é conferido ANTES de gravar qualquer coisa: pedido recusado não
+  // cria nem altera cliente.
   const linhas: { produto_id: number; quantidade: number; preco_unitario: number; nome: string }[] = [];
   let total = 0;
   for (const item of input.itens) {
@@ -127,26 +119,42 @@ export async function criarPedido(input: CriarPedidoInput): Promise<{
       [produtoId, tenant],
     );
     if (!produto || produto.ativo !== 1) return { ok: false, error: "Produto não encontrado.", status: 400 };
+    // Só confere: a baixa é na confirmação do dono. Sem dizer quanto tem.
     if (produto.stock < qtd) {
-      return {
-        ok: false,
-        error: `Estoque insuficiente de ${produto.name}. Disponível: ${produto.stock}.`,
-        status: 409,
-      };
+      return { ok: false, error: `Estoque insuficiente de ${produto.name}.`, status: 409 };
     }
     linhas.push({ produto_id: produtoId, quantidade: qtd, preco_unitario: produto.price, nome: produto.name });
     total += produto.price * qtd;
   }
   total = arredondarCentavos(total);
 
-  const baixados: { produto_id: number; quantidade: number }[] = [];
-  for (const linha of linhas) {
-    const baixa = await baixarEstoque(tenant, linha.produto_id, linha.quantidade);
-    if (!baixa.ok) {
-      for (const b of baixados) await devolverEstoque(tenant, b.produto_id, b.quantidade);
-      return { ok: false, error: baixa.error, status: 409 };
-    }
-    baixados.push({ produto_id: linha.produto_id, quantidade: linha.quantidade });
+  const abertos = await get<{ n: number }>(
+    "SELECT COUNT(*) as n FROM pedidos WHERE tenant_id = ? AND cliente_telefone = ? AND status = 'aberto' AND estoque_baixado = 0",
+    [tenant, phone],
+  );
+  if ((abertos?.n ?? 0) >= MAX_ABERTOS_POR_TELEFONE) {
+    return {
+      ok: false,
+      error: `Este telefone já tem ${MAX_ABERTOS_POR_TELEFONE} pedidos esperando a loja confirmar. Fale com a loja.`,
+      status: 429,
+    };
+  }
+
+  // Cliente já cadastrado: o pedido público não troca o nome dele (quem
+  // pede pode não ser o dono do telefone). O nome do pedido fica no pedido.
+  let clienteId = 0;
+  const existing = await get<{ id: number }>(
+    "SELECT id FROM clientes WHERE tenant_id = ? AND phone = ?",
+    [tenant, phone],
+  );
+  if (existing) {
+    clienteId = existing.id;
+  } else {
+    const res = await run(
+      "INSERT INTO clientes (tenant_id, name, phone) VALUES (?, ?, ?)",
+      [tenant, nome, phone],
+    );
+    clienteId = Number(res.lastInsertRowid);
   }
 
   const identifier = await nextPedidoIdentifier();
@@ -154,8 +162,8 @@ export async function criarPedido(input: CriarPedidoInput): Promise<{
   const res = await run(
     `INSERT INTO pedidos (
        tenant_id, identifier, cliente_id, cliente_nome, cliente_telefone,
-       tipo, endereco, total, status, origem, observacoes, forma_pagamento, termo_aceito
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'aberto', ?, ?, ?, 1)`,
+       tipo, endereco, total, status, origem, observacoes, forma_pagamento, termo_aceito, estoque_baixado
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'aberto', ?, ?, ?, 1, 0)`,
     [
       tenant, identifier, clienteId, nome, phone, tipo, endereco, total,
       input.origem ?? "catalogo_publico", String(input.observacoes ?? "").slice(0, 500), forma,
@@ -196,20 +204,49 @@ export async function atualizarStatusPedido(
 
   if (to === "cancelado") {
     // Marca antes de devolver, e só a partir do status lido: dois
-    // cancelamentos ao mesmo tempo não devolvem o estoque duas vezes.
-    const marcou = await run(
-      "UPDATE pedidos SET status = 'cancelado', updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = ?",
+    // cancelamentos ao mesmo tempo não devolvem o estoque duas vezes. Só
+    // devolve o que foi baixado (pedido da vitrine ainda não confirmado não
+    // baixou nada).
+    const marcou = await get<{ estoque_baixado: number }>(
+      "UPDATE pedidos SET status = 'cancelado', updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = ? RETURNING estoque_baixado",
       [pedidoId, tenant, from],
     );
-    if (!marcou.changes) return { ok: false, error: "O pedido mudou de status. Atualize a tela." };
+    if (!marcou) return { ok: false, error: "O pedido mudou de status. Atualize a tela." };
+    if (Number(marcou.estoque_baixado) === 1) {
+      const itens = await query<{ produto_id: number; quantidade: number }>(
+        "SELECT produto_id, quantidade FROM pedido_itens WHERE tenant_id = ? AND pedido_id = ?",
+        [tenant, pedidoId],
+      );
+      for (const item of itens) {
+        await devolverEstoque(tenant, item.produto_id, item.quantidade);
+      }
+    }
+    await run("DELETE FROM caixa_movimentos WHERE tenant_id = ? AND pedido_id = ?", [tenant, pedidoId]);
+  } else if (to === "preparo" && Number(pedido.estoque_baixado) !== 1) {
+    // Confirmação do dono: agora sim baixa o estoque. Falta algum item,
+    // devolve o que já baixou e o pedido continua aberto.
     const itens = await query<{ produto_id: number; quantidade: number }>(
       "SELECT produto_id, quantidade FROM pedido_itens WHERE tenant_id = ? AND pedido_id = ?",
       [tenant, pedidoId],
     );
+    const baixados: { produto_id: number; quantidade: number }[] = [];
     for (const item of itens) {
-      await devolverEstoque(tenant, item.produto_id, item.quantidade);
+      const baixa = await baixarEstoque(tenant, item.produto_id, item.quantidade);
+      if (!baixa.ok) {
+        for (const b of baixados) await devolverEstoque(tenant, b.produto_id, b.quantidade);
+        return { ok: false, error: `${baixa.error ?? "Estoque insuficiente."} Ajuste o estoque ou cancele o pedido.` };
+      }
+      baixados.push(item);
     }
-    await run("DELETE FROM caixa_movimentos WHERE tenant_id = ? AND pedido_id = ?", [tenant, pedidoId]);
+    const marcou = await run(
+      `UPDATE pedidos SET status = 'preparo', estoque_baixado = 1, updated_at = datetime('now')
+       WHERE id = ? AND tenant_id = ? AND status = ? AND estoque_baixado = 0`,
+      [pedidoId, tenant, from],
+    );
+    if (!marcou.changes) {
+      for (const b of baixados) await devolverEstoque(tenant, b.produto_id, b.quantidade);
+      return { ok: false, error: "O pedido mudou de status. Atualize a tela." };
+    }
   } else if (to === "entregue") {
     let forma = String(opts.forma_pagamento ?? pedido.forma_pagamento ?? "").trim().toLowerCase();
     if (!forma) return { ok: false, error: "Informe a forma de pagamento para entregar." };

@@ -166,6 +166,8 @@ test("plg: tenant A não altera o uso nem a marca do tenant B", async () => {
   assert.equal(a.body.uso, 2);
   assert.equal(b.body.uso, 0);
   sqlite.prepare("INSERT INTO tenants (tenant_id, nome) VALUES ('loja-a', 'Loja A')").run();
+  // Vitrine só responde para loja que existe (linha em `tenants`).
+  sqlite.prepare("INSERT INTO tenants (tenant_id, nome) VALUES ('loja-b', 'Loja B')").run();
   const ativou = await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) }, {
     "x-facin-tenant": "loja-a", "x-facin-suporte": "suporte-teste",
   });

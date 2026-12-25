@@ -1,19 +1,27 @@
 /**
- * API pública — /api/public/*. Só dados do tenant do link.
+ * API pública — /api/public/*. Só dados do tenant do link, e só de loja que
+ * existe (linha em `tenants`, ou o piloto `default`): endereço sem loja dá
+ * 404 antes de ler plano, configurações ou gravar qualquer coisa.
  *
- * O pedido público baixa estoque de verdade, então tem limite: por IP em
- * cada loja e pelo total da loja na hora (core/limite.ts), no máximo
- * MAX_ITENS_PEDIDO linhas e MAX_UNIDADES_PEDIDO unidades por pedido, e só
- * para loja que existe. O Pix é o da própria loja (Ajustes).
+ * Pedido público:
+ *  - NÃO baixa estoque. O estoque só baixa quando o dono confirma o pedido
+ *    (lib/pedidos.ts), então pedidos falsos não seguram nem zeram o estoque.
+ *  - Limite só por IP em cada loja (`pub:<loja>:<ip>`, LIMITE_PUBLICO, 10 por
+ *    hora), contado ANTES de criar (core `tentar`, atômico). Não há teto
+ *    da loja inteira: ele deixava qualquer um travar os pedidos da loja.
+ *  - Teto por pedido (linhas e unidades) e por telefone (pedidos abertos).
+ * Acompanhar pedido: código E telefone, com limite por IP (LIMITE_CONSULTA).
+ * A vitrine não mostra custo nem o estoque exato, só se tem ou não.
+ * O Pix é o da própria loja (Ajustes).
  */
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { getSettings, nomeExibido, pixDaLoja, whatsappDaLoja } from "../lib/settings.ts";
 import { buildPixPayload } from "../core/pix.ts";
-import { ipDoPedido, mensagemBloqueio, registrarTentativa, segundosBloqueado, type RegraLimite } from "../core/limite.ts";
+import { LIMITE_CONSULTA, LIMITE_PUBLICO, ipDoPedido, mensagemBloqueio, tentar } from "../core/limite.ts";
 import { criarPedido, validarPedidoPublico } from "../lib/pedidos.ts";
-import { ensureSeeded, listProdutos } from "../seed.ts";
+import { ensureSeeded } from "../seed.ts";
 import { carregarPedidoFila, gerarFilaParaPedido } from "../lib/lembretes.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
 import { MARCA_PUBLICA } from "../lib/plg-config.ts";
@@ -21,18 +29,20 @@ import { mostrarMarca } from "../lib/plg.ts";
 
 export const publicRoutes = new Hono();
 
-const HORA = 60 * 60 * 1000;
-/** Pedidos públicos por IP em cada loja: 10 por hora. */
-export const LIMITE_PEDIDO_IP: RegraLimite = { max: 10, janelaMs: HORA, bloqueioMs: HORA };
-/** Pedidos públicos por loja (todos os IPs somados): 60 por hora. */
-export const LIMITE_PEDIDO_LOJA: RegraLimite = { max: 60, janelaMs: HORA, bloqueioMs: HORA };
-
 async function lojaExiste(tenant: string): Promise<boolean> {
+  if (tenant === "default") return true;
   const row = await get<{ tenant_id: string }>(
     "SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant],
-  ).catch(() => null);
+  );
   return !!row;
 }
+
+// Toda rota pública: loja que não existe dá 404 antes de qualquer leitura
+// de plano ou configuração (que criavam linhas soltas para o endereço).
+publicRoutes.use("/api/public/*", async (c, next) => {
+  if (!(await lojaExiste(tenantId(c)))) return c.json({ error: "Loja não encontrada." }, 404);
+  await next();
+});
 
 publicRoutes.get("/api/public/loja", async (c) => {
   await ensureSeeded();
@@ -60,7 +70,16 @@ publicRoutes.get("/api/public/loja", async (c) => {
 publicRoutes.get("/api/public/produtos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
-  const produtos = await listProdutos(tenant);
+  // Só o que o cliente precisa: sem custo, sem estoque mínimo e sem o
+  // estoque exato (concorrente não lê margem nem giro da loja).
+  const linhas = await query<{ id: number; name: string; description: string; category: string; price: number; stock: number }>(
+    "SELECT id, name, description, category, price, stock FROM produtos WHERE tenant_id = ? AND ativo = 1 ORDER BY category, name",
+    [tenant],
+  );
+  const produtos = linhas.map((p) => ({
+    id: p.id, name: p.name, description: p.description, category: p.category, price: p.price,
+    disponivel: Number(p.stock) > 0,
+  }));
   const categorias = [...new Set((produtos as { category: string }[]).map((p) => p.category))];
   return c.json({ produtos, categorias });
 });
@@ -68,9 +87,12 @@ publicRoutes.get("/api/public/produtos", async (c) => {
 // Acompanhar pedido: só com o código (PED-N) E o telefone do pedido. Só o
 // telefone não lista nada (qualquer um saberia o que a pessoa comprou).
 // Devolve só código, tipo, total, status, data e forma de pagamento.
+// Limite por IP (LIMITE_CONSULTA): ninguém varre PED-1…N com um telefone.
 publicRoutes.get("/api/public/meus-pedidos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
+  const espera = await tentar([[`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const telefone = String(c.req.query("telefone") ?? "");
   const codigo = String(c.req.query("codigo") ?? "").trim().toUpperCase();
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Telefone precisa de DDD." }, 400);
@@ -93,15 +115,14 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
     observacoes?: string; forma_pagamento?: string; termo_aceito?: boolean;
     itens?: { produto_id: number; quantidade: number }[];
   } | null;
+  // Conta ANTES de tudo, numa instrução só: pedido recusado também conta,
+  // e uma rajada em paralelo não passa. Só por IP dentro da loja; sem teto
+  // da loja inteira (deixaria qualquer um travar a loja de fora).
+  const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
-  if (!(await lojaExiste(tenant))) return c.json({ error: "Loja não encontrada." }, 404);
   const invalido = validarPedidoPublico(body.itens);
   if (invalido) return c.json({ error: invalido }, 400);
-  // Limite de pedidos: cada pedido baixa estoque real. Conta por IP dentro
-  // da loja e pelo total da loja, para ninguém esvaziar o estoque de fora.
-  const chaves = [`pedido:${tenant}:${ipDoPedido(c)}`, `pedido-loja:${tenant}`];
-  const espera = await segundosBloqueado(chaves);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await criarPedido({
     tenant,
     nome: body.nome ?? "",
@@ -115,8 +136,6 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
     origem: "catalogo_publico",
   });
   if (!result.ok) return c.json({ error: result.error }, (result.status ?? 400) as 400);
-  await registrarTentativa(chaves[0], LIMITE_PEDIDO_IP);
-  await registrarTentativa(chaves[1], LIMITE_PEDIDO_LOJA);
 
   const shopName = await nomeExibido(tenant, c.env?.FACIN_SHOP_NAME);
   const pedidoId = Number((result.pedido as { id: number }).id);

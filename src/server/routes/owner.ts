@@ -13,8 +13,7 @@ import {
   ownerHasPin, criarPinDaConta,
 } from "../lib/auth.ts";
 import {
-  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
-  limparTentativas, mensagemBloqueio,
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
 import { getSettings, nomeExibido, pixDaLoja } from "../lib/settings.ts";
 import { autorizarNovoProduto, registrarProduto } from "../lib/plg.ts";
@@ -64,16 +63,14 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
-  const espera = await segundosBloqueado(chaves);
+  const chaveConta = `pin:${tenant}`;
+  // Conta ANTES de conferir o PIN, numa instrução só (core `tentar`): uma
+  // rajada de PINs em paralelo não passa do limite. Bloqueio seguido dobra.
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
-  if (!result.ok) {
-    await registrarTentativa(chaves[0], LIMITE_CONTA);
-    await registrarTentativa(chaves[1], LIMITE_IP);
-    return c.json({ error: result.error }, 401);
-  }
-  await limparTentativas(chaves[0]);
+  if (!result.ok) return c.json({ error: result.error }, 401);
+  await limparTentativas(chaveConta);
   return c.json({ ok: true, token: result.token, tenant });
 });
 
@@ -320,6 +317,12 @@ ownerRoutes.put("/api/owner/produtos/:id", async (c) => {
   if (!existing) return c.json({ error: "Produto não encontrado." }, 404);
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  if (body.price !== undefined && (typeof body.price !== "number" || !Number.isFinite(body.price) || body.price < 0)) {
+    return c.json({ error: "Preço inválido." }, 400);
+  }
+  if (body.cost !== undefined && (typeof body.cost !== "number" || !Number.isFinite(body.cost) || body.cost < 0)) {
+    return c.json({ error: "Custo inválido." }, 400);
+  }
   const current = await get<Record<string, unknown>>("SELECT * FROM produtos WHERE id = ? AND tenant_id = ?", [id, tenant]);
   await run(
     `UPDATE produtos SET name = ?, description = ?, category = ?, price = ?, cost = ?, stock = ?,
