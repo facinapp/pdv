@@ -2,13 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono } from "./test-helpers.ts";
 
 function setup(envExtra: Record<string, unknown> = {}) {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never, ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
@@ -62,10 +63,20 @@ test("API: pedido rejeita telefone sem DDD, termo e estoque insuficiente", async
     method: "POST", body: PEDIDO({ tipo: "entrega", endereco: "ab" }),
   });
   assert.equal(entrega.res.status, 400);
+  // Acima do teto do pedido público: recusado antes de olhar o estoque.
   const tooMuch = await req("/api/public/pedidos", {
     method: "POST", body: PEDIDO({ itens: [{ produto_id: 1, quantidade: 999 }] }),
   });
-  assert.equal(tooMuch.res.status, 409);
+  assert.equal(tooMuch.res.status, 400);
+  // Dentro do teto, mas sem estoque (Brownie tem 20): 409.
+  const primeiro = await req("/api/public/pedidos", {
+    method: "POST", body: PEDIDO({ itens: [{ produto_id: 15, quantidade: 15 }] }),
+  });
+  assert.equal(primeiro.res.status, 201);
+  const semEstoque = await req("/api/public/pedidos", {
+    method: "POST", body: PEDIDO({ itens: [{ produto_id: 15, quantidade: 15 }] }),
+  });
+  assert.equal(semEstoque.res.status, 409);
 });
 
 test("API: venda no balcão fecha com pagamento e baixa estoque", async () => {
@@ -190,32 +201,18 @@ test("API: privacidade e health respondem", async () => {
   assert.equal(priv.res.status, 200);
 });
 
-test("guarda: com AUD placeholder, /api/owner/* segue em modo piloto aberto", async () => {
-  const { req } = setup({
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "PREENCHER_APOS_ACCESS",
-  });
-  const resumo = await req("/api/owner/resumo");
-  assert.equal(resumo.res.status, 200);
-  const pub = await req("/api/public/produtos");
-  assert.equal(pub.res.status, 200);
-});
-
-test("guarda: com Access configurado, /api/owner/* sem JWT é 401; públicas seguem 200", async () => {
-  const { req } = setup({
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-  });
-  const resumo = await req("/api/owner/resumo");
+test("guarda: sem token, /api/owner/* é 401 mesmo sem PIN; públicas seguem 200", async () => {
+  const { req } = setup();
+  const resumo = await req("/api/owner/resumo", undefined, { authorization: "" });
   assert.equal(resumo.res.status, 401);
-  const caixa = await req("/api/owner/caixa");
+  const caixa = await req("/api/owner/caixa", undefined, { authorization: "" });
   assert.equal(caixa.res.status, 401);
   const pub = await req("/api/public/produtos");
   assert.equal(pub.res.status, 200);
   assert.equal(pub.body.produtos.length, 15);
 });
 
-test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto", async () => {
+test("guarda: com o token do dono, rotas do dono respondem 200", async () => {
   const { req } = setup();
   const resumo = await req("/api/owner/resumo");
   assert.equal(resumo.res.status, 200);
@@ -223,13 +220,8 @@ test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto
   assert.equal(produtos.res.status, 200);
 });
 
-const ACCESS_LIGADO = {
-  CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-  CF_ACCESS_AUD: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-};
-
-test("guarda: com Access ligado, token de conta abre rota de dono sem header do Access", async () => {
-  const { req } = setup(ACCESS_LIGADO);
+test("guarda: token de conta abre a própria loja e não abre outra", async () => {
+  const { req } = setup();
   const dona = await req("/api/auth/cadastro", {
     method: "POST",
     body: JSON.stringify({ email: "dona@lanchonete.com", senha: "senha123", nome_loja: "Lanchonete do Bairro" }),
@@ -247,7 +239,7 @@ test("guarda: com Access ligado, token de conta abre rota de dono sem header do 
     "x-facin-tenant": tenant,
   });
   assert.equal(resumo.res.status, 200);
-  const sem = await req("/api/owner/resumo", undefined, { "x-facin-tenant": tenant });
+  const sem = await req("/api/owner/resumo", undefined, { authorization: "", "x-facin-tenant": tenant });
   assert.equal(sem.res.status, 401);
   const cruzado = await req("/api/owner/resumo", undefined, {
     authorization: `Bearer ${token}`,
@@ -256,44 +248,26 @@ test("guarda: com Access ligado, token de conta abre rota de dono sem header do 
   assert.equal(cruzado.res.status, 401);
 });
 
-test("guarda: com Access ligado, sessão por PIN abre rota de dono", async () => {
-  const { req } = setup(ACCESS_LIGADO);
+test("guarda: sessão por PIN do piloto abre rota de dono", async () => {
+  const { req } = setup();
   const criado = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
   assert.equal(criado.res.status, 200);
   const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
   assert.equal(login.res.status, 200);
   const resumo = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${login.body.token}` });
   assert.equal(resumo.res.status, 200);
-  const sem = await req("/api/owner/resumo");
+  const sem = await req("/api/owner/resumo", undefined, { authorization: "" });
   assert.equal(sem.res.status, 401);
 });
 
-test("guarda: sessão por PIN vale mesmo quando o ambiente também tem segredo", async () => {
-  const { req } = setup({
-    ...ACCESS_LIGADO,
-    FACIN_JWT_SECRET: "segredo-de-ambiente-bem-longo",
-  });
-  const criado = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "4321" }) });
-  assert.equal(criado.res.status, 200);
+test("guarda: PIN e segredo do ambiente não valem mais (FACIN_OWNER_PIN/FACIN_JWT_SECRET)", async () => {
+  const { req } = setup({ FACIN_OWNER_PIN: "4321", FACIN_JWT_SECRET: "segredo-de-ambiente-bem-longo" });
   const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "4321" }) });
-  assert.equal(login.res.status, 200);
-  const resumo = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${login.body.token}` });
-  assert.equal(resumo.res.status, 200);
-});
-
-test("guarda: token da conta vale pelo jwt_secret da loja mesmo com segredo de ambiente", async () => {
-  const { req } = setup({
-    ...ACCESS_LIGADO,
-    FACIN_JWT_SECRET: "segredo-de-ambiente-bem-longo",
-  });
-  const dona = await req("/api/auth/cadastro", {
-    method: "POST",
-    body: JSON.stringify({ email: "dona@lanchonete.com", senha: "senha123", nome_loja: "Lanchonete do Bairro" }),
-  });
-  assert.equal(dona.res.status, 201);
-  const resumo = await req("/api/owner/resumo", undefined, {
-    authorization: `Bearer ${dona.body.token}`,
-    "x-facin-tenant": dona.body.tenant as string,
-  });
-  assert.equal(resumo.res.status, 200);
+  assert.equal(login.res.status, 401);
+  const { signOwnerToken } = await import("./core/cripto.ts");
+  for (const segredo of ["segredo-de-ambiente-bem-longo", "facin:default:4321"]) {
+    const forjado = await signOwnerToken(segredo, "default");
+    const resumo = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${forjado}` });
+    assert.equal(resumo.res.status, 401);
+  }
 });

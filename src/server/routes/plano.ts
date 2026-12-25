@@ -1,5 +1,10 @@
-/** Plano da loja e leituras que ficam no pago. */
+/**
+ * Plano da loja e leituras que ficam no pago.
+ * O plano pago vem do thelinkpays (routes/thelinkpays.ts bloqueia o POST
+ * do dono) ou do suporte do facin (/api/suporte/plano, com segredo).
+ */
 import { Hono } from "hono";
+import { get } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { exigirPago, lerPlano, salvarPlano } from "../lib/plg.ts";
 import { caixaPeriodo, listaCompras, periodoPadrao, relatorioPeriodo, validarPeriodo } from "../lib/relatorios.ts";
@@ -10,12 +15,36 @@ planoRoutes.get("/api/owner/plano", async (c) => {
   return c.json(await lerPlano(tenantId(c)));
 });
 
-planoRoutes.post("/api/owner/plano", async (c) => {
+/** Comparação em tempo constante para o segredo do suporte. */
+function segredoConfere(esperado: string, recebido: string): boolean {
+  const a = new TextEncoder().encode(esperado);
+  const b = new TextEncoder().encode(recebido);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  return diff === 0;
+}
+
+/**
+ * Ativação manual do plano pelo suporte do facin (nunca pelo dono).
+ * Protegida pelo segredo FACIN_SUPORTE_TOKEN no header `x-facin-suporte`;
+ * sem o segredo configurado no Worker, a rota fica desligada (503).
+ * A loja vem de `?tenant=` ou `x-facin-tenant` e tem de existir.
+ */
+planoRoutes.post("/api/suporte/plano", async (c) => {
+  const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
+  const esperado = typeof segredo === "string" ? segredo : "";
+  if (!esperado) return c.json({ error: "A ativação manual do plano não está ligada neste ambiente." }, 503);
+  if (!segredoConfere(esperado, c.req.header("x-facin-suporte") ?? "")) {
+    return c.json({ error: "Acesso do suporte inválido." }, 401);
+  }
+  const tenant = tenantId(c as never);
+  const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+  if (!existe) return c.json({ error: "Loja não encontrada." }, 404);
   const body = await c.req.json().catch(() => null) as {
     plano?: string; ciclo?: string; usuariosExtras?: number; pontosExtras?: number;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
-  const result = await salvarPlano(tenantId(c), body);
+  const result = await salvarPlano(tenant, body);
   if (!result.ok) return c.json({ error: result.error }, 400);
   return c.json({ ok: true, plano: result.plano });
 });

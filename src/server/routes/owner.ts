@@ -1,21 +1,29 @@
 /**
  * Rotas do dono — PIN, PDV, pedidos, produtos, clientes, caixa.
+ *
+ * O PIN (setup/login/status) é público por necessidade; o resto passa
+ * pela guarda do index.ts e exige o token do dono do próprio tenant.
+ * O login por PIN tem limite de tentativas por tenant e por IP.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import {
   requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin,
-  ownerHasPin, accessConfigured,
+  ownerHasPin, criarPinDaConta,
 } from "../lib/auth.ts";
-import { nomeExibido } from "../lib/settings.ts";
+import {
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
+  limparTentativas, mensagemBloqueio,
+} from "../core/limite.ts";
+import { getSettings, nomeExibido, pixDaLoja } from "../lib/settings.ts";
 import { autorizarNovoProduto, registrarProduto } from "../lib/plg.ts";
 import { criarVenda, cancelarVenda } from "../lib/vendas.ts";
 import { atualizarStatusPedido, getPedido, listPedidos } from "../lib/pedidos.ts";
 import { caixaDoDia, registrarMovimento, resumoDoDia } from "../lib/caixa.ts";
 import { produtosEstoqueBaixo } from "../lib/estoque.ts";
 import { carregarPedidoFila, gerarFilaParaPedido, cancelarFilaPendente } from "../lib/lembretes.ts";
-import { buildPixPayload } from "../lib/pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { ensureSeeded } from "../seed.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
 
@@ -31,13 +39,24 @@ async function guard(c: Parameters<typeof requireOwner>[0]) {
 
 /* ---------- PIN ---------- */
 
+// Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
+// instalação nova. Uma loja cadastrada só cria o PIN já logada na conta.
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const result = await setupOwnerPin(c, tenant, String(body?.pin ?? ""));
+  const pin = String(body?.pin ?? "");
+  if (await requireOwner(c as never)) {
+    const result = await criarPinDaConta(tenant, pin);
+    if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+    return c.json({ ok: true });
+  }
+  if (await ownerHasPin(c, tenant)) {
+    return c.json({ error: "PIN já criado para esta loja — entre com o PIN." }, 409);
+  }
+  const result = await setupOwnerPin(c, tenant, pin);
   if (!result.ok) {
-    const status = result.error?.includes("já criado") ? 409 : 400;
-    return c.json({ error: result.error }, status);
+    if (result.status === 409) return c.json({ error: "Entre com a conta da loja para criar o PIN." }, 401);
+    return c.json({ error: result.error }, result.status ?? 400);
   }
   return c.json({ ok: true });
 });
@@ -45,21 +64,29 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
+  const espera = await segundosBloqueado(chaves);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
-  if (!result.ok) return c.json({ error: result.error }, 401);
+  if (!result.ok) {
+    await registrarTentativa(chaves[0], LIMITE_CONTA);
+    await registrarTentativa(chaves[1], LIMITE_IP);
+    return c.json({ error: result.error }, 401);
+  }
+  await limparTentativas(chaves[0]);
   return c.json({ ok: true, token: result.token, tenant });
 });
 
 ownerRoutes.get("/api/owner/status", async (c) => {
   const tenant = tenantId(c);
   const hasPin = await ownerHasPin(c, tenant);
-  return c.json({ tenant, hasPin, accessConfigured: accessConfigured(c) });
+  return c.json({ tenant, hasPin });
 });
 
 ownerRoutes.get("/api/owner/me", async (c) => {
-  const owner = await requireOwnerStrict(c);
+  const owner = await requireOwnerStrict(c as never);
   if (!owner) return c.json({ error: "Login necessário." }, 401);
-  return c.json({ tenant: owner.tenant, email: owner.email ?? null, iss: owner.iss ?? null });
+  return c.json({ tenant: owner.tenant, iss: owner.iss ?? null });
 });
 
 /* ---------- Resumo e caixa ---------- */
@@ -112,7 +139,7 @@ ownerRoutes.get("/api/owner/vendas", async (c) => {
   if (data) {
     rows = await query(
       `SELECT v.*, c.name as cliente_name, c.phone as cliente_phone
-       FROM vendas v LEFT JOIN clientes c ON c.id = v.cliente_id
+       FROM vendas v LEFT JOIN clientes c ON c.id = v.cliente_id AND c.tenant_id = v.tenant_id
        WHERE v.tenant_id = ? AND substr(v.created_at, 1, 10) = ?
        ORDER BY v.created_at DESC`,
       [tenant, data],
@@ -120,7 +147,7 @@ ownerRoutes.get("/api/owner/vendas", async (c) => {
   } else {
     rows = await query(
       `SELECT v.*, c.name as cliente_name, c.phone as cliente_phone
-       FROM vendas v LEFT JOIN clientes c ON c.id = v.cliente_id
+       FROM vendas v LEFT JOIN clientes c ON c.id = v.cliente_id AND c.tenant_id = v.tenant_id
        WHERE v.tenant_id = ? ORDER BY v.created_at DESC LIMIT 200`,
       [tenant],
     );
@@ -135,7 +162,7 @@ ownerRoutes.get("/api/owner/vendas/:id", async (c) => {
   if (!venda) return c.json({ error: "Venda não encontrada." }, 404);
   const itens = await query(
     `SELECT vi.*, p.name as produto_name FROM venda_itens vi
-     LEFT JOIN produtos p ON p.id = vi.produto_id
+     LEFT JOIN produtos p ON p.id = vi.produto_id AND p.tenant_id = vi.tenant_id
      WHERE vi.tenant_id = ? AND vi.venda_id = ?`,
     [tenant, Number(c.req.param("id"))],
   );
@@ -163,15 +190,15 @@ ownerRoutes.post("/api/owner/vendas", async (c) => {
   });
   if (!result.ok) return c.json({ error: result.error }, (result.status ?? 400) as 400);
 
-  const pixChave = typeof c.env?.FACIN_PIX_CHAVE === "string" ? c.env.FACIN_PIX_CHAVE : "";
-  const pixNome = typeof c.env?.FACIN_PIX_NOME === "string" ? c.env.FACIN_PIX_NOME : "";
-  const pixCidade = typeof c.env?.FACIN_PIX_CIDADE === "string" ? c.env.FACIN_PIX_CIDADE : "BRASIL";
+  // Pix da própria loja (Ajustes). FACIN_PIX_* do Worker só vale no piloto.
+  const env = c.env as Record<string, unknown> | undefined;
+  const pix = pixDaLoja(await getSettings(tenant), tenant, env, await nomeExibido(tenant, env?.FACIN_SHOP_NAME));
   let pixPayload = "";
-  if (pixChave && pixNome && body.forma_pagamento === "pix") {
+  if (pix && body.forma_pagamento === "pix") {
     pixPayload = buildPixPayload({
-      chave: pixChave,
-      nome: pixNome,
-      cidade: pixCidade,
+      chave: pix.chave,
+      nome: pix.nome,
+      cidade: pix.cidade,
       valor: Number((result.venda as { total: number }).total),
       txid: String((result.venda as { identifier: string }).identifier),
     });

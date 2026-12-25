@@ -2,14 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono } from "./test-helpers.ts";
 import { renderMensagem, primeiroNome, waMeLink, confirmacaoPedidoMessage } from "../shared/mensagens.ts";
 
 function setup() {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste" };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
@@ -80,7 +81,7 @@ test("mensagens: criar campanha manual com {nome} e marcar enviado", async () =>
 
 test("retencao: lista hora de voltar respeita retorno_dias e opt-out", async () => {
   const { req } = setup();
-  const plano = await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) });
+  const plano = await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) }, { "x-facin-suporte": "suporte-teste" });
   assert.equal(plano.res.status, 200);
   const lista = await req("/api/retencao/retorno");
   assert.equal(lista.res.status, 200);

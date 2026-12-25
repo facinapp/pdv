@@ -34,7 +34,6 @@ export function App() {
   const [ready, setReady] = useState(false);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [hasPin, setHasPin] = useState(false);
-  const [accessOn, setAccessOn] = useState(false);
   const [shopName, setShopName] = useState("");
   const [erroBoot, setErroBoot] = useState("");
   const [stack, setStack] = useState<Screen[]>([{ id: "hoje" }]);
@@ -43,9 +42,8 @@ export function App() {
   async function boot() {
     setErroBoot("");
     try {
-      const status = await api<{ hasPin: boolean; accessConfigured: boolean }>("GET", "/api/owner/status");
+      const status = await api<{ hasPin: boolean }>("GET", "/api/owner/status");
       setHasPin(status.hasPin);
-      setAccessOn(status.accessConfigured);
       const loja = await publicGet<LojaPublica>(lojaPath()).catch(() => null);
       if (loja?.nome) setShopName(loja.nome);
       const resumo = await api<Resumo>("GET", "/api/owner/resumo");
@@ -98,7 +96,6 @@ export function App() {
     return (
       <LoginView
         hasPin={hasPin}
-        accessConfigured={accessOn}
         shopName={shopName}
         aviso={erroBoot}
         onDone={() => { setNeedsLogin(false); setReady(false); boot(); }}

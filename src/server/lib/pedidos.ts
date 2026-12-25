@@ -26,6 +26,38 @@ export interface ItemPedidoInput {
   quantidade: number;
 }
 
+/**
+ * Teto do pedido público (vitrine /p/<slug>): cada pedido baixa estoque real
+ * na hora, então um estranho não pode reservar o estoque inteiro num pedido.
+ * Pedido maior a loja faz pelo painel ou pelo WhatsApp.
+ */
+export const MAX_ITENS_PEDIDO = 30;
+export const MAX_QTD_POR_PRODUTO = 20;
+export const MAX_UNIDADES_PEDIDO = 100;
+
+/** Confere os tetos do pedido público. Devolve a mensagem de erro, ou "" se passa. */
+export function validarPedidoPublico(itens: unknown): string {
+  if (!Array.isArray(itens) || itens.length === 0) return "Escolha pelo menos um produto.";
+  if (itens.length > MAX_ITENS_PEDIDO) return `O pedido cabe até ${MAX_ITENS_PEDIDO} produtos diferentes.`;
+  const porProduto = new Map<number, number>();
+  let total = 0;
+  for (const item of itens as { produto_id?: unknown; quantidade?: unknown }[]) {
+    const id = Number(item?.produto_id);
+    const qtd = Number(item?.quantidade);
+    if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(qtd) || qtd <= 0) return "Item inválido.";
+    const soma = (porProduto.get(id) ?? 0) + qtd;
+    if (soma > MAX_QTD_POR_PRODUTO) {
+      return `Cada produto vai até ${MAX_QTD_POR_PRODUTO} unidades no pedido. Para mais, fale com a loja.`;
+    }
+    porProduto.set(id, soma);
+    total += qtd;
+  }
+  if (total > MAX_UNIDADES_PEDIDO) {
+    return `O pedido vai até ${MAX_UNIDADES_PEDIDO} unidades. Para mais, fale com a loja.`;
+  }
+  return "";
+}
+
 export interface CriarPedidoInput {
   tenant: string;
   itens: ItemPedidoInput[];
@@ -47,13 +79,14 @@ export async function criarPedido(input: CriarPedidoInput): Promise<{
   itens?: unknown[];
 }> {
   const tenant = input.tenant;
-  const nome = String(input.nome ?? "").trim();
+  // Tamanho máximo dos textos que vêm do pedido público.
+  const nome = String(input.nome ?? "").trim().slice(0, 80);
   const telefoneRaw = String(input.telefone ?? "").trim();
   if (nome.length < 2) return { ok: false, error: "Informe o nome.", status: 400 };
   if (!isValidPhoneBR(telefoneRaw)) return { ok: false, error: "Telefone precisa de DDD.", status: 400 };
   if (!input.termo_aceito) return { ok: false, error: "Aceite o termo de uso dos dados.", status: 400 };
   const tipo = input.tipo === "entrega" ? "entrega" : "retirada";
-  const endereco = String(input.endereco ?? "").trim();
+  const endereco = String(input.endereco ?? "").trim().slice(0, 200);
   if (tipo === "entrega" && endereco.length < 5) {
     return { ok: false, error: "Informe o endereço de entrega.", status: 400 };
   }
@@ -117,7 +150,7 @@ export async function criarPedido(input: CriarPedidoInput): Promise<{
   }
 
   const identifier = await nextPedidoIdentifier();
-  const forma = String(input.forma_pagamento ?? "").trim().toLowerCase();
+  const forma = String(input.forma_pagamento ?? "").trim().toLowerCase().slice(0, 30);
   const res = await run(
     `INSERT INTO pedidos (
        tenant_id, identifier, cliente_id, cliente_nome, cliente_telefone,
@@ -125,7 +158,7 @@ export async function criarPedido(input: CriarPedidoInput): Promise<{
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'aberto', ?, ?, ?, 1)`,
     [
       tenant, identifier, clienteId, nome, phone, tipo, endereco, total,
-      input.origem ?? "catalogo_publico", String(input.observacoes ?? ""), forma,
+      input.origem ?? "catalogo_publico", String(input.observacoes ?? "").slice(0, 500), forma,
     ],
   );
   const pedidoId = Number(res.lastInsertRowid);
@@ -162,6 +195,13 @@ export async function atualizarStatusPedido(
   }
 
   if (to === "cancelado") {
+    // Marca antes de devolver, e só a partir do status lido: dois
+    // cancelamentos ao mesmo tempo não devolvem o estoque duas vezes.
+    const marcou = await run(
+      "UPDATE pedidos SET status = 'cancelado', updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = ?",
+      [pedidoId, tenant, from],
+    );
+    if (!marcou.changes) return { ok: false, error: "O pedido mudou de status. Atualize a tela." };
     const itens = await query<{ produto_id: number; quantidade: number }>(
       "SELECT produto_id, quantidade FROM pedido_itens WHERE tenant_id = ? AND pedido_id = ?",
       [tenant, pedidoId],
@@ -169,10 +209,6 @@ export async function atualizarStatusPedido(
     for (const item of itens) {
       await devolverEstoque(tenant, item.produto_id, item.quantidade);
     }
-    await run(
-      "UPDATE pedidos SET status = 'cancelado', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-      [pedidoId, tenant],
-    );
     await run("DELETE FROM caixa_movimentos WHERE tenant_id = ? AND pedido_id = ?", [tenant, pedidoId]);
   } else if (to === "entregue") {
     let forma = String(opts.forma_pagamento ?? pedido.forma_pagamento ?? "").trim().toLowerCase();

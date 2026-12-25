@@ -18,7 +18,7 @@ export async function listarRetorno(tenant: string, retornoDias: number, hojeISO
     `SELECT v.cliente_id, c.name as cliente_name, c.phone as cliente_phone,
             MAX(substr(v.created_at, 1, 10)) as ultima_compra
      FROM vendas v
-     JOIN clientes c ON c.id = v.cliente_id
+     JOIN clientes c ON c.id = v.cliente_id AND c.tenant_id = v.tenant_id
      WHERE v.tenant_id = ? AND v.status = 'fechada' AND v.cliente_id > 0
        AND COALESCE(c.nao_receber_whatsapp, 0) = 0
      GROUP BY v.cliente_id`,
@@ -30,7 +30,7 @@ export async function listarRetorno(tenant: string, retornoDias: number, hojeISO
     `SELECT p.cliente_id, c.name as cliente_name, c.phone as cliente_phone,
             MAX(substr(p.created_at, 1, 10)) as ultima_compra
      FROM pedidos p
-     JOIN clientes c ON c.id = p.cliente_id
+     JOIN clientes c ON c.id = p.cliente_id AND c.tenant_id = p.tenant_id
      WHERE p.tenant_id = ? AND p.status = 'entregue' AND p.cliente_id > 0
        AND COALESCE(c.nao_receber_whatsapp, 0) = 0
      GROUP BY p.cliente_id`,

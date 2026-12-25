@@ -29,6 +29,9 @@ export function AjustesView({ onSair }: { onSair: () => void }) {
         endereco: form.endereco,
         retorno_dias: Number(form.retorno_dias),
         estoque_minimo_padrao: Number(form.estoque_minimo_padrao),
+        pix_chave: form.pix_chave ?? "",
+        pix_nome: form.pix_nome ?? "",
+        pix_cidade: form.pix_cidade ?? "",
       });
       setForm(res.settings);
       setOk("Ajustes salvos.");
@@ -67,6 +70,20 @@ export function AjustesView({ onSair }: { onSair: () => void }) {
         <label class="label">Estoque mínimo dos produtos novos</label>
         <input class="field font-mono" inputMode="numeric" value={String(form.estoque_minimo_padrao)} onInput={(e) => setForm({ ...form, estoque_minimo_padrao: Number((e.target as HTMLInputElement).value) })} />
       </div>
+      <div>
+        <label class="label">Chave Pix da loja</label>
+        <input class="field font-mono" value={form.pix_chave ?? ""} placeholder="CPF/CNPJ, celular +55, e-mail ou chave aleatória" onInput={(e) => setForm({ ...form, pix_chave: (e.target as HTMLInputElement).value })} />
+        <p class="meta">O código Pix da venda e do pedido usa esta chave. Sem chave, o Pix não aparece.</p>
+      </div>
+      <div>
+        <label class="label">Nome do recebedor no Pix</label>
+        <input class="field" maxLength={25} value={form.pix_nome ?? ""} onInput={(e) => setForm({ ...form, pix_nome: (e.target as HTMLInputElement).value })} />
+      </div>
+      <div>
+        <label class="label">Cidade do recebedor no Pix</label>
+        <input class="field" maxLength={15} value={form.pix_cidade ?? ""} onInput={(e) => setForm({ ...form, pix_cidade: (e.target as HTMLInputElement).value })} />
+      </div>
+      <p class="meta">O facin PDV não emite nota fiscal (NF-e/NFC-e). A venda registrada aqui é controle da loja; a nota, quando precisar, é emitida fora daqui.</p>
       <p class="meta">Cardápio da loja: <a href={`/p/${tenant}`} style={{ color: "var(--color-brand)" }}>/p/{tenant}</a></p>
       {erroForm ? <p class="banner banner-erro" role="alert">{erroForm}</p> : null}
       {ok ? <p class="banner banner-ok">{ok}</p> : null}

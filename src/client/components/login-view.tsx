@@ -4,7 +4,6 @@ import { api, mensagemErro, setToken } from "../api";
 
 interface Props {
   hasPin: boolean;
-  accessConfigured: boolean;
   shopName: string;
   aviso?: string;
   onDone: () => void;
@@ -12,7 +11,7 @@ interface Props {
 
 type Modo = "conta" | "pin" | "cadastro" | "recuperar";
 
-export function LoginView({ hasPin, accessConfigured, shopName, aviso, onDone }: Props) {
+export function LoginView({ hasPin, shopName, aviso, onDone }: Props) {
   const [modo, setModo] = useState<Modo>(hasPin ? "pin" : "conta");
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
@@ -174,10 +173,6 @@ export function LoginView({ hasPin, accessConfigured, shopName, aviso, onDone }:
               </button>
             </section>
           )}
-
-          {!hasPin && !accessConfigured ? (
-            <button type="button" class="linkish" onClick={onDone}>Abrir a loja</button>
-          ) : null}
         </>
       )}
     </div>

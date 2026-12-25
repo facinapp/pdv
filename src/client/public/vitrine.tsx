@@ -26,6 +26,9 @@ function slugFromPath(): string {
   return m?.[1] ?? "default";
 }
 
+/** Teto por produto no pedido público (igual a MAX_QTD_POR_PRODUTO do servidor). */
+const MAX_QTD_POR_PRODUTO = 20;
+
 export function Vitrine() {
   const slug = slugFromPath();
   const [nome, setNome] = useState("");
@@ -101,7 +104,8 @@ export function Vitrine() {
     setCart((prev) => {
       const found = prev.find((i) => i.produto.id === produto.id);
       if (found) {
-        if (found.quantidade >= produto.stock) return prev;
+        // Teto do pedido público (o servidor confere de novo: lib/pedidos.ts).
+        if (found.quantidade >= produto.stock || found.quantidade >= MAX_QTD_POR_PRODUTO) return prev;
         return prev.map((i) => i.produto.id === produto.id ? { ...i, quantidade: i.quantidade + 1 } : i);
       }
       return [...prev, { produto, quantidade: 1 }];

@@ -23,22 +23,17 @@ export async function baixarEstoque(
       stock: produto.stock,
     };
   }
-  await run(
+  // O UPDATE guardado por `stock >= ?` é a baixa de verdade: se outro pedido
+  // levou o estoque entre o SELECT e aqui, nenhuma linha muda e a baixa falha.
+  const baixa = await run(
     "UPDATE produtos SET stock = stock - ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND stock >= ?",
     [quantidade, produtoId, tenant, quantidade],
   );
+  if (!baixa.changes) return { ok: false, error: `Estoque insuficiente de ${produto.name}.` };
   const after = await get<{ stock: number }>(
     "SELECT stock FROM produtos WHERE id = ? AND tenant_id = ?",
     [produtoId, tenant],
   );
-  if ((after?.stock ?? -1) < 0) {
-    // Segurança extra: nunca deixa negativo.
-    await run(
-      "UPDATE produtos SET stock = 0, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-      [produtoId, tenant],
-    );
-    return { ok: false, error: "Estoque insuficiente." };
-  }
   return { ok: true, stock: after?.stock };
 }
 

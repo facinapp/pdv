@@ -133,7 +133,7 @@ export async function criarVenda(input: CriarVendaInput): Promise<{
   const venda = await get("SELECT * FROM vendas WHERE id = ? AND tenant_id = ?", [vendaId, tenant]);
   const itens = await query(
     `SELECT vi.*, p.name as produto_name FROM venda_itens vi
-     LEFT JOIN produtos p ON p.id = vi.produto_id
+     LEFT JOIN produtos p ON p.id = vi.produto_id AND p.tenant_id = vi.tenant_id
      WHERE vi.tenant_id = ? AND vi.venda_id = ?`,
     [tenant, vendaId],
   );
@@ -147,6 +147,13 @@ export async function cancelarVenda(tenant: string, vendaId: number): Promise<{ 
   );
   if (!venda) return { ok: false, error: "Venda não encontrada." };
   if (venda.status === "cancelada") return { ok: false, error: "Venda já cancelada." };
+  // Marca como cancelada ANTES de devolver o estoque, e só se ainda não
+  // estava: dois cancelamentos ao mesmo tempo não devolvem os itens duas vezes.
+  const marcou = await run(
+    "UPDATE vendas SET status = 'cancelada', updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status != 'cancelada'",
+    [vendaId, tenant],
+  );
+  if (!marcou.changes) return { ok: false, error: "Venda já cancelada." };
   const itens = await query<{ produto_id: number; quantidade: number }>(
     "SELECT produto_id, quantidade FROM venda_itens WHERE tenant_id = ? AND venda_id = ?",
     [tenant, vendaId],
@@ -154,10 +161,6 @@ export async function cancelarVenda(tenant: string, vendaId: number): Promise<{ 
   for (const item of itens) {
     await devolverEstoque(tenant, item.produto_id, item.quantidade);
   }
-  await run(
-    "UPDATE vendas SET status = 'cancelada', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-    [vendaId, tenant],
-  );
   await run(
     "DELETE FROM caixa_movimentos WHERE tenant_id = ? AND venda_id = ?",
     [tenant, vendaId],
