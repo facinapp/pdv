@@ -56,7 +56,12 @@ export function LoginView({ hasPin, shopName, aviso, onDone }: Props) {
     setErro("");
     setLoading(true);
     try {
-      if (!hasPin) await api("POST", "/api/owner/setup", { pin });
+      // Sem PIN criado, o PIN não é criado por aqui: o dono entra com a
+      // conta e cria o PIN em Ajustes (o piloto, pelo suporte).
+      if (!hasPin) {
+        setErro("Esta loja ainda não tem PIN. Entre com a conta e crie o PIN em Ajustes.");
+        return;
+      }
       const res = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
       setToken(res.token, res.tenant);
       onDone();
@@ -150,7 +155,7 @@ export function LoginView({ hasPin, shopName, aviso, onDone }: Props) {
               <p class="meta">
                 {hasPin
                   ? "O PIN abre o painel desta loja neste celular."
-                  : "De 4 a 8 dígitos. Só na primeira vez. Depois o PIN fecha a porta."}
+                  : "Esta loja ainda não tem PIN: entre com a conta e crie o PIN (6 a 8 dígitos) em Ajustes."}
               </p>
               <div>
                 <label class="label">PIN</label>
@@ -166,7 +171,7 @@ export function LoginView({ hasPin, shopName, aviso, onDone }: Props) {
               </div>
               {erro ? <p class="banner banner-erro" role="alert">{erro}</p> : null}
               <button type="button" class="btn-primary" disabled={loading || pin.length < 4} onClick={entrarPin}>
-                {loading ? "Entrando…" : hasPin ? "Entrar com o PIN" : "Criar PIN e entrar"}
+                {loading ? "Entrando…" : "Entrar com o PIN"}
               </button>
               <button type="button" class="linkish" onClick={() => { setErro(""); setModo("recuperar"); }}>
                 Esqueci a senha da conta

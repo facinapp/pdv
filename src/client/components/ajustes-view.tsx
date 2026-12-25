@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, getTenant, mensagemErro, type Ajustes } from "../api";
+import { api, getTenant, mensagemErro, setToken, type Ajustes } from "../api";
 import { formatPhoneBR } from "../../shared/format";
 import { useAsync } from "./use-async";
 import { ErrorState } from "./ui/error-state";
@@ -12,6 +12,28 @@ export function AjustesView({ onSair }: { onSair: () => void }) {
   const [ok, setOk] = useState("");
   const [salvando, setSalvando] = useState(false);
   const tenant = getTenant() || "default";
+  const [pin, setPin] = useState({ atual: "", senha: "", novo: "" });
+  const [pinMsg, setPinMsg] = useState<{ ok: boolean; texto: string } | null>(null);
+  const [trocandoPin, setTrocandoPin] = useState(false);
+
+  // PIN do celular: com PIN já criado, pede o PIN atual OU a senha da conta.
+  // Todos os outros aparelhos saem (o token antigo deixa de valer).
+  async function salvarPin() {
+    setPinMsg(null);
+    setTrocandoPin(true);
+    try {
+      const res = await api<{ token: string; tenant: string }>("POST", "/api/owner/pin", {
+        atual: pin.atual || undefined, senha: pin.senha || undefined, novo: pin.novo,
+      });
+      setToken(res.token, res.tenant);
+      setPin({ atual: "", senha: "", novo: "" });
+      setPinMsg({ ok: true, texto: "PIN salvo. Os outros aparelhos precisam entrar de novo." });
+    } catch (e) {
+      setPinMsg({ ok: false, texto: mensagemErro(e, "Não foi possível salvar o PIN.") });
+    } finally {
+      setTrocandoPin(false);
+    }
+  }
 
   useEffect(() => {
     if (data) setForm(data);
@@ -89,6 +111,24 @@ export function AjustesView({ onSair }: { onSair: () => void }) {
       {ok ? <p class="banner banner-ok">{ok}</p> : null}
       <button type="button" class="btn-primary" disabled={salvando} onClick={salvar}>
         {salvando ? "Salvando…" : "Salvar ajustes"}
+      </button>
+      <h2 style={{ margin: "16px 0 0", fontSize: "1.2rem" }}>PIN do celular</h2>
+      <div>
+        <label class="label">PIN atual</label>
+        <input class="field font-mono" type="password" inputMode="numeric" autoComplete="off" value={pin.atual} onInput={(e) => setPin({ ...pin, atual: (e.target as HTMLInputElement).value })} />
+        <p class="meta">Esqueceu o PIN? Deixe em branco e use a senha da conta. Ainda não tem PIN? Deixe os dois em branco.</p>
+      </div>
+      <div>
+        <label class="label">Senha da conta</label>
+        <input class="field" type="password" autoComplete="current-password" value={pin.senha} onInput={(e) => setPin({ ...pin, senha: (e.target as HTMLInputElement).value })} />
+      </div>
+      <div>
+        <label class="label">PIN novo (6 a 8 números)</label>
+        <input class="field font-mono" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin.novo} onInput={(e) => setPin({ ...pin, novo: (e.target as HTMLInputElement).value.replace(/\D/g, "") })} />
+      </div>
+      {pinMsg ? <p class={pinMsg.ok ? "banner banner-ok" : "banner banner-erro"} role={pinMsg.ok ? undefined : "alert"}>{pinMsg.texto}</p> : null}
+      <button type="button" class="btn-secondary" disabled={trocandoPin || pin.novo.length < 6} onClick={salvarPin}>
+        {trocandoPin ? "Salvando…" : "Salvar PIN"}
       </button>
       <button type="button" class="btn-secondary" onClick={onSair}>Sair</button>
     </section>

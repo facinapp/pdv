@@ -12,7 +12,7 @@ export function formaLabel(forma: string): string {
 
 export function statusPedido(status: string): string {
   const map: Record<string, string> = {
-    aberto: "Aberto",
+    aberto: "Aguardando confirmação",
     preparo: "Em preparo",
     pronto: "Pronto",
     entregue: "Entregue",
