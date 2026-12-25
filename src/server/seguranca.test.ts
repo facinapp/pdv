@@ -515,3 +515,10 @@ test("google: e-mail cadastrado com senha não entra nem liga pelo Google (409)"
   assert.equal(segunda.status, 200);
   assert.equal(segunda.body.tenant, primeira.body.tenant);
 });
+
+test("health: diz se a migração de segurança está no banco", async () => {
+  const { req, sqlite } = setup();
+  assert.equal((await req("GET", "/api/health")).body.migracao_seguranca, true);
+  sqlite.exec("DROP TABLE tentativas_login");
+  assert.equal((await req("GET", "/api/health")).body.migracao_seguranca, false);
+});

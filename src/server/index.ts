@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { bindDatabase, d1Database, type Database } from "./db.ts";
+import { bindDatabase, d1Database, get, type Database } from "./db.ts";
 import { ensureSeeded } from "./seed.ts";
 import { resolveTenantId } from "./lib/tenancy.ts";
 import { requireOwner, requireOwnerStrict } from "./lib/auth.ts";
@@ -86,7 +86,14 @@ export function createApp(): Hono<Env> {
     await next();
   });
 
-  app.get("/api/health", (c) => c.json({ ok: true, app: "facin-pdv" }));
+  // `migracao_seguranca` false = a migrations/0002_seguranca.sql não foi
+  // aplicada neste D1 (login e pedido público respondem 500 até aplicar).
+  app.get("/api/health", async (c) => {
+    const migrada = await get("SELECT estoque_baixado FROM pedidos LIMIT 1")
+      .then(() => get("SELECT chave FROM tentativas_login LIMIT 1"))
+      .then(() => true, () => false);
+    return c.json({ ok: true, app: "facin-pdv", migracao_seguranca: migrada });
+  });
   registerPrivacidadeRoute(app as never);
   app.route("/", thelinkpaysRoutes as never);
   app.route("/", planoRoutes);

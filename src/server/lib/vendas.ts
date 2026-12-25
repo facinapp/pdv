@@ -35,7 +35,7 @@ export async function criarVenda(input: CriarVendaInput): Promise<{
   itens?: unknown[];
 }> {
   const tenant = input.tenant;
-  const forma = String(input.forma_pagamento ?? "").trim().toLowerCase();
+  const forma = String(input.forma_pagamento ?? "").trim().toLowerCase().slice(0, 30);
   if (!FORMAS.has(forma)) return { ok: false, error: "Forma de pagamento inválida. Use Pix, dinheiro ou cartão.", status: 400 };
   if (!Array.isArray(input.itens) || input.itens.length === 0) {
     return { ok: false, error: "Inclua pelo menos um produto.", status: 400 };
@@ -113,7 +113,7 @@ export async function criarVenda(input: CriarVendaInput): Promise<{
   const res = await run(
     `INSERT INTO vendas (tenant_id, identifier, cliente_id, total, desconto, forma_pagamento, status, observacoes)
      VALUES (?, ?, ?, ?, ?, ?, 'fechada', ?)`,
-    [tenant, identifier, clienteId, total, desconto, forma, String(input.observacoes ?? "")],
+    [tenant, identifier, clienteId, total, desconto, forma, String(input.observacoes ?? "").slice(0, 500)],
   );
   const vendaId = Number(res.lastInsertRowid);
   for (const linha of linhas) {

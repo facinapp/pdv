@@ -42,8 +42,8 @@ export async function registrarMovimento(
   const tipo = opts.tipo === "saida" ? "saida" : "entrada";
   const valor = arredondarCentavos(Number(opts.valor));
   if (!Number.isFinite(valor) || valor <= 0) return { ok: false, error: "Valor inválido." };
-  const forma = String(opts.forma_pagamento ?? "dinheiro").trim().toLowerCase() || "dinheiro";
-  const descricao = String(opts.descricao ?? "").trim();
+  const forma = String(opts.forma_pagamento ?? "dinheiro").trim().toLowerCase().slice(0, 30) || "dinheiro";
+  const descricao = String(opts.descricao ?? "").trim().slice(0, 200);
   if (!descricao) return { ok: false, error: "Informe a descrição." };
   const data = String(opts.data ?? "").slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) return { ok: false, error: "Data inválida." };
