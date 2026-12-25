@@ -4,6 +4,11 @@ import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
 import { validatePixPayload } from "./core/pix.ts";
 import { MAX_ABERTOS_POR_TELEFONE, MAX_ITENS_PEDIDO, MAX_QTD_POR_PRODUTO } from "./lib/pedidos.ts";
+import { LIMITE_CONSULTA, LIMITE_PUBLICO } from "./core/limite.ts";
+
+/** Segredo do suporte nos testes: o primeiro PIN do piloto só sai com ele. */
+const SUPORTE_ENV = { FACIN_SUPORTE_TOKEN: "segredo-suporte" };
+const SUPORTE = { "x-facin-suporte": "segredo-suporte" };
 
 // Proteções antes da venda no thelinkpays: um estranho que se cadastra nunca
 // alcança os dados de outra loja, e ninguém esvazia o estoque de uma loja
@@ -80,28 +85,39 @@ test("google: token forjado com o e-mail do dono não entra; sem GOOGLE_CLIENT_I
   assert.equal(r.body.token, undefined);
 });
 
-test("setup: PIN de outra loja dá 404; loja cadastrada sem token não ganha PIN", async () => {
-  const { req, sqlite } = setup();
-  // Tenant sem nada: nunca cria PIN por aqui.
-  const outra = await req("POST", "/api/owner/setup?tenant=loja-qualquer", { pin: "1234" });
+test("setup: piloto só com o segredo do suporte; PIN de outra loja dá 404; loja cadastrada sem token não ganha PIN", async () => {
+  const { req, sqlite } = setup(SUPORTE_ENV);
+  // Piloto `default` sem o segredo do suporte: 404, mesmo num banco vazio.
+  const anonimo = await req("POST", "/api/owner/setup", { pin: "123456" });
+  assert.equal(anonimo.status, 404);
+  const segredoErrado = await req("POST", "/api/owner/setup", { pin: "123456" }, { "x-facin-suporte": "chute" });
+  assert.equal(segredoErrado.status, 404);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) as n FROM owner_auth").get() as { n: number }).n, 0);
+  // Tenant sem nada: nunca cria PIN por aqui (nem com o suporte).
+  const outra = await req("POST", "/api/owner/setup?tenant=loja-qualquer", { pin: "123456" });
   assert.equal(outra.status, 404);
+  assert.equal((await req("POST", "/api/owner/setup?tenant=loja-qualquer", { pin: "123456" }, SUPORTE)).status, 404);
   // Loja cadastrada (owner_auth com pin_hash vazio): sem token, nada muda.
   const vitima = await criarLoja(req, "Lanchonete Alvo");
   const antes = sqlite.prepare("SELECT pin_hash, jwt_secret FROM owner_auth WHERE tenant_id = ?").get(vitima.tenant) as any;
-  const ataque = await req("POST", `/api/owner/setup?tenant=${vitima.tenant}`, { pin: "1234" });
+  const ataque = await req("POST", `/api/owner/setup?tenant=${vitima.tenant}`, { pin: "123456" });
   assert.equal(ataque.status, 401);
   const depois = sqlite.prepare("SELECT pin_hash, jwt_secret FROM owner_auth WHERE tenant_id = ?").get(vitima.tenant) as any;
   assert.deepEqual(depois, antes);
-  const login = await req("POST", `/api/owner/login?tenant=${vitima.tenant}`, { pin: "1234" });
+  const login = await req("POST", `/api/owner/login?tenant=${vitima.tenant}`, { pin: "123456" });
   assert.equal(login.status, 401);
-  // O piloto também não ganha PIN depois que já existe alguma loja.
-  const piloto = await req("POST", "/api/owner/setup", { pin: "1234" });
-  assert.equal(piloto.status, 404);
-  // Com o token da conta, o dono cria o próprio PIN uma vez.
-  const dono = await req("POST", "/api/owner/setup", { pin: "4321" }, vitima.auth);
+  // Com o token da conta, o dono cria o próprio PIN uma vez (6 a 8 dígitos).
+  const curto = await req("POST", "/api/owner/setup", { pin: "4321" }, vitima.auth);
+  assert.equal(curto.status, 400);
+  const dono = await req("POST", "/api/owner/setup", { pin: "654321" }, vitima.auth);
   assert.equal(dono.status, 200);
-  const deNovo = await req("POST", "/api/owner/setup", { pin: "9999" }, vitima.auth);
+  const deNovo = await req("POST", "/api/owner/setup", { pin: "999999" }, vitima.auth);
   assert.equal(deNovo.status, 409);
+  // Piloto com o segredo do suporte: cria o primeiro PIN (6 dígitos).
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "1234" }, SUPORTE)).status, 400);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "123456" }, SUPORTE)).status, 200);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "777777" }, SUPORTE)).status, 409);
+  assert.equal((await req("POST", "/api/owner/login", { pin: "123456" }, ipNovo())).status, 200);
 });
 
 test("guarda: sem token é 401 mesmo sem PIN, e token de uma loja não abre outra", async () => {
@@ -119,13 +135,13 @@ test("guarda: sem token é 401 mesmo sem PIN, e token de uma loja não abre outr
 });
 
 test("limite: 5 PINs errados bloqueiam com 429, até o certo", async () => {
-  const { req } = setup();
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "1234" })).status, 200);
+  const { req } = setup(SUPORTE_ENV);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "123456" }, SUPORTE)).status, 200);
   for (let i = 0; i < 5; i++) {
-    const r = await req("POST", "/api/owner/login", { pin: "0000" }, { "cf-connecting-ip": `192.0.2.${i}` });
+    const r = await req("POST", "/api/owner/login", { pin: "000000" }, { "cf-connecting-ip": `192.0.2.${i}` });
     assert.equal(r.status, 401);
   }
-  const bloqueado = await req("POST", "/api/owner/login", { pin: "1234" }, { "cf-connecting-ip": "192.0.2.99" });
+  const bloqueado = await req("POST", "/api/owner/login", { pin: "123456" }, { "cf-connecting-ip": "192.0.2.99" });
   assert.equal(bloqueado.status, 429);
   assert.match(bloqueado.body.error, /Muitas tentativas/);
 });
@@ -261,13 +277,20 @@ test("pedido público: teto de quantidade, de linhas e loja que não existe", as
   assert.equal(orfaos.n, 0);
 });
 
-test("pedido público: limite só por IP (contado antes, inclusive o recusado); sem teto da loja", async () => {
+test("pedido público: limite só por IP, contado depois do formulário (produto recusado conta); sem teto da loja", async () => {
   const { req } = setup();
+  assert.equal(LIMITE_PUBLICO.max, 30);
   const mesmoIp = { "cf-connecting-ip": "198.51.100.200" };
-  // Pedido recusado (produto que não existe) também conta.
+  // Erro de formulário (sem termo, sem DDD) NÃO conta: quem divide o IP não
+  // é barrado por erro de digitação dos outros.
+  for (let i = 0; i < 40; i++) {
+    const r = await req("POST", "/api/public/pedidos", pedido(12, i % 2 ? { termo_aceito: false } : { telefone: "9999-8888" }), mesmoIp);
+    assert.equal(r.status, 400);
+  }
+  // Pedido recusado por produto que não existe conta.
   const ruim = await req("POST", "/api/public/pedidos", pedido(99999), mesmoIp);
   assert.equal(ruim.status, 400);
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < LIMITE_PUBLICO.max - 1; i++) {
     const r = await req("POST", "/api/public/pedidos", pedido(12), mesmoIp);
     assert.equal(r.status, 201, JSON.stringify(r.body));
   }
@@ -291,10 +314,10 @@ test("pedido público: limite só por IP (contado antes, inclusive o recusado); 
 test("pedido público: rajada em paralelo do mesmo IP não passa do limite", async () => {
   const { req, sqlite } = setup();
   const ip = { "cf-connecting-ip": "198.51.100.77" };
-  const rajada = await Promise.all(Array.from({ length: 30 }, () => req("POST", "/api/public/pedidos", pedido(12), ip)));
+  const rajada = await Promise.all(Array.from({ length: 60 }, () => req("POST", "/api/public/pedidos", pedido(12), ip)));
   const aceitos = rajada.filter((r) => r.status === 201).length;
-  assert.ok(aceitos <= 10, `aceitos: ${aceitos}`);
-  assert.ok(rajada.filter((r) => r.status === 429).length >= 20);
+  assert.ok(aceitos <= LIMITE_PUBLICO.max, `aceitos: ${aceitos}`);
+  assert.ok(rajada.filter((r) => r.status === 429).length >= 60 - LIMITE_PUBLICO.max);
   const n = sqlite.prepare("SELECT COUNT(*) as n FROM pedidos WHERE tenant_id = 'default'").get() as { n: number };
   assert.equal(n.n, aceitos);
 });
@@ -380,15 +403,20 @@ test("vitrine: não mostra custo, estoque mínimo nem o estoque exato", async ()
   assert.equal(semEstoque.status, 201);
 });
 
-test("acompanhar pedido: limite por IP contra varredura de códigos", async () => {
+test("acompanhar pedido: limite por IP em cada loja contra varredura de códigos", async () => {
   const { req } = setup();
+  assert.equal(LIMITE_CONSULTA.max, 20);
   const ip = { "cf-connecting-ip": "198.51.100.33" };
-  for (let i = 1; i <= 10; i++) {
-    const r = await req("GET", `/api/public/meus-pedidos?telefone=(81) 98888-7777&codigo=PED-${i}`, undefined, ip);
+  for (let i = 1; i <= LIMITE_CONSULTA.max; i++) {
+    const r = await req("GET", `/api/public/meus-pedidos?telefone=(81) 98888-7777&codigo=PED-${i}-ABCDEF`, undefined, ip);
     assert.equal(r.status, 200);
   }
-  const bloqueado = await req("GET", "/api/public/meus-pedidos?telefone=(81) 98888-7777&codigo=PED-11", undefined, ip);
+  const bloqueado = await req("GET", "/api/public/meus-pedidos?telefone=(81) 98888-7777&codigo=PED-99-ABCDEF", undefined, ip);
   assert.equal(bloqueado.status, 429);
+  // A chave é por loja: o mesmo IP não fica barrado em outra loja do app.
+  const loja = await criarLoja(req, "Loja da Consulta");
+  const outra = await req("GET", `/api/public/meus-pedidos?tenant=${loja.tenant}&telefone=(81) 98888-7777&codigo=PED-1-ABCDEF`, undefined, ip);
+  assert.equal(outra.status, 200);
 });
 
 test("público: endereço sem loja dá 404 e não grava nada", async () => {
@@ -403,10 +431,10 @@ test("público: endereço sem loja dá 404 e não grava nada", async () => {
 });
 
 test("limite: 30 PINs errados em paralelo, no máximo 5 chegam a conferir", async () => {
-  const { req } = setup();
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "1234" })).status, 200);
+  const { req } = setup(SUPORTE_ENV);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "123456" }, SUPORTE)).status, 200);
   const rajada = await Promise.all(Array.from({ length: 30 }, (_, i) =>
-    req("POST", "/api/owner/login", { pin: String(5000 + i) }, { "cf-connecting-ip": `192.0.2.${i}` })));
+    req("POST", "/api/owner/login", { pin: String(500000 + i) }, { "cf-connecting-ip": `192.0.2.${i}` })));
   const conferidos = rajada.filter((r) => r.status !== 429).length;
   assert.ok(conferidos <= 5, `conferidos: ${conferidos}`);
 });
@@ -521,4 +549,211 @@ test("health: diz se a migração de segurança está no banco", async () => {
   assert.equal((await req("GET", "/api/health")).body.migracao_seguranca, true);
   sqlite.exec("DROP TABLE tentativas_login");
   assert.equal((await req("GET", "/api/health")).body.migracao_seguranca, false);
+});
+
+/* ---------- Rodada 3 (segunda revisão independente) ---------- */
+
+function googleDevolve(claims: Record<string, unknown>) {
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    aud: "cliente.apps.googleusercontent.com", iss: "https://accounts.google.com", email_verified: "true",
+    exp: String(Math.floor(Date.now() / 1000) + 600), name: "Alguém", ...claims,
+  }), { status: 200 })) as typeof fetch;
+}
+
+test("google: google_sub plantado na conta da vítima não entra com o Google verdadeiro do atacante (409)", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { req, sqlite } = setup({ GOOGLE_CLIENT_ID: "cliente.apps.googleusercontent.com" });
+  const vitima = await criarLoja(req, "Loja Plantada");
+  // O código antigo gravava o `sub` de um token sem assinatura em qualquer conta.
+  sqlite.prepare("UPDATE tenant_contas SET google_sub = 'sub-do-atacante' WHERE email = ?").run(vitima.email);
+  googleDevolve({ email: "atacante@mal.com", sub: "sub-do-atacante" });
+  const r = await req("POST", "/api/auth/google", { id_token: "token-verdadeiro-do-atacante" }, ipNovo());
+  assert.equal(r.status, 409);
+  assert.equal(r.body.token, undefined);
+  // E-mail igual (maiúsculas não importam): entra.
+  googleDevolve({ email: vitima.email.toUpperCase(), sub: "sub-do-atacante" });
+  const dona = await req("POST", "/api/auth/google", { id_token: "token" }, ipNovo());
+  assert.equal(dona.status, 200);
+  assert.equal(dona.body.tenant, vitima.tenant);
+});
+
+test("google: conta só Google com o google_sub zerado no deploy liga de novo pelo e-mail confirmado", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { req, sqlite } = setup({ GOOGLE_CLIENT_ID: "cliente.apps.googleusercontent.com" });
+  googleDevolve({ email: "so-google@loja.com", sub: "sub-real" });
+  const primeira = await req("POST", "/api/auth/google", { id_token: "t" }, ipNovo());
+  assert.equal(primeira.status, 201);
+  sqlite.exec("UPDATE tenant_contas SET google_sub = ''");
+  const volta = await req("POST", "/api/auth/google", { id_token: "t" }, ipNovo());
+  assert.equal(volta.status, 200);
+  assert.equal(volta.body.tenant, primeira.body.tenant);
+  const conta = sqlite.prepare("SELECT google_sub FROM tenant_contas WHERE email = 'so-google@loja.com'").get() as { google_sub: string };
+  assert.equal(conta.google_sub, "sub-real");
+});
+
+test("PIN: trocar pede o PIN atual ou a senha; token sozinho não troca; tokens antigos caem", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarLoja(req, "Loja do PIN");
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "112233" }, loja.auth)).status, 200);
+  // Só o token (roubado): não troca nem com setup nem com /pin.
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "999999" }, loja.auth)).status, 409);
+  const semPin = await req("POST", "/api/owner/pin", { novo: "999999" }, { ...loja.auth, ...ipNovo() });
+  assert.equal(semPin.status, 401);
+  const errado = await req("POST", "/api/owner/pin", { atual: "000000", novo: "999999" }, { ...loja.auth, ...ipNovo() });
+  assert.equal(errado.status, 401);
+  const senhaErrada = await req("POST", "/api/owner/pin", { senha: "chute123", novo: "999999" }, { ...loja.auth, ...ipNovo() });
+  assert.equal(senhaErrada.status, 401);
+  // PIN novo de 4 dígitos não vale.
+  assert.equal((await req("POST", "/api/owner/pin", { atual: "112233", novo: "4444" }, { ...loja.auth, ...ipNovo() })).status, 400);
+  const ok = await req("POST", "/api/owner/pin", { atual: "112233", novo: "445566" }, { ...loja.auth, ...ipNovo() });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  // O token antigo deixa de valer; o novo vale.
+  assert.equal((await req("GET", "/api/owner/resumo", undefined, loja.auth)).status, 401);
+  const novoAuth = { authorization: `Bearer ${ok.body.token}`, "x-facin-tenant": loja.tenant };
+  assert.equal((await req("GET", "/api/owner/resumo", undefined, novoAuth)).status, 200);
+  // Pela senha da conta também troca.
+  const pelaSenha = await req("POST", "/api/owner/pin", { senha: "senha123", novo: "778899" }, { ...novoAuth, ...ipNovo() });
+  assert.equal(pelaSenha.status, 200);
+  assert.equal((await req("POST", `/api/owner/login?tenant=${loja.tenant}`, { pin: "778899" }, ipNovo())).status, 200);
+  // PIN antigo de 4 dígitos (de antes) continua entrando.
+  const { hashPin } = await import("./core/cripto.ts");
+  sqlite.prepare("UPDATE owner_auth SET pin_hash = ? WHERE tenant_id = ?").run(await hashPin("4321"), loja.tenant);
+  assert.equal((await req("POST", `/api/owner/login?tenant=${loja.tenant}`, { pin: "4321" }, ipNovo())).status, 200);
+});
+
+test("código do pedido: final aleatório; quem sabe o telefone e o próprio código não acha o do vizinho; código antigo recusado", async () => {
+  const { req, sqlite } = setup();
+  const telefone = "(81) 97777-1234";
+  const meu = await req("POST", "/api/public/pedidos", pedido(12, { telefone }), ipNovo());
+  const vizinho = await req("POST", "/api/public/pedidos", pedido(12, { telefone }), ipNovo());
+  assert.match(meu.body.identifier, /^PED-\d+-[2-9A-HJ-NP-Z]{6}$/);
+  const [, nMeu] = (meu.body.identifier as string).split("-");
+  const [, nViz, sufixoViz] = (vizinho.body.identifier as string).split("-");
+  assert.equal(Number(nViz), Number(nMeu) + 1);
+  // Chuta o número seguinte com finais quaisquer: nada (o limite corta antes).
+  const ip = ipNovo();
+  let achou = 0;
+  for (const chute of ["AAAAAA", "222222", (meu.body.identifier as string).split("-")[2]]) {
+    const r = await req("GET", `/api/public/meus-pedidos?telefone=${telefone}&codigo=PED-${nViz}-${chute}`, undefined, ip);
+    if (chute !== sufixoViz) achou += (r.body.pedidos ?? []).length;
+  }
+  assert.equal(achou, 0);
+  // Só o número (formato antigo): recusado com o aviso de falar com a loja.
+  sqlite.prepare("UPDATE pedidos SET identifier = 'PED-777' WHERE identifier = ?").run(vizinho.body.identifier);
+  const antigo = await req("GET", `/api/public/meus-pedidos?telefone=${telefone}&codigo=PED-777`, undefined, ipNovo());
+  assert.equal(antigo.status, 400);
+  assert.match(antigo.body.error, /Fale com a loja/);
+  assert.equal(antigo.body.pedidos, undefined);
+  // O próprio código novo continua funcionando.
+  const proprio = await req("GET", `/api/public/meus-pedidos?telefone=${telefone}&codigo=${meu.body.identifier}`, undefined, ipNovo());
+  assert.equal(proprio.body.pedidos.length, 1);
+});
+
+test("slug: o endereço antigo fica reservado; cadastro e outra troca não pegam; a vitrine nele dá 404 e não grava", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarLoja(req, "Padaria Boa");
+  assert.equal(loja.tenant, "padaria-boa");
+  const troca = await req("POST", "/api/auth/slug", { slug: "padaria-nova" }, loja.auth);
+  assert.equal(troca.status, 200);
+  // Cadastro com o mesmo nome não recebe o endereço antigo.
+  const r = await req("POST", "/api/auth/cadastro", { email: "outro@padaria.com", senha: "senha123", nome_loja: "Padaria Boa" }, ipNovo());
+  assert.equal(r.status, 201);
+  assert.notEqual(r.body.tenant, "padaria-boa");
+  // Outra loja não troca para ele.
+  const outra = await criarLoja(req, "Outra Padaria");
+  const toma = await req("POST", "/api/auth/slug", { slug: "padaria-boa" }, outra.auth);
+  assert.equal(toma.status, 409);
+  // Vitrine e pedido no endereço antigo: 404, nada gravado.
+  assert.equal((await req("GET", "/api/public/loja?tenant=padaria-boa")).status, 404);
+  const p = await req("POST", "/api/public/pedidos?tenant=padaria-boa", pedido(1), ipNovo());
+  assert.equal(p.status, 404);
+  for (const t of ["pedidos", "clientes", "tenant_plano", "owner_auth", "configuracoes"]) {
+    const n = (sqlite.prepare(`SELECT COUNT(*) as n FROM ${t} WHERE tenant_id = 'padaria-boa'`).get() as { n: number }).n;
+    assert.equal(n, 0, t);
+  }
+});
+
+test("slug: duas trocas ao mesmo tempo não partem a loja em duas", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarLoja(req, "Loja Corrida");
+  const [a, b] = await Promise.all([
+    req("POST", "/api/auth/slug", { slug: "corrida-a" }, loja.auth),
+    req("POST", "/api/auth/slug", { slug: "corrida-b" }, loja.auth),
+  ]);
+  const ok = [a, b].filter((r) => r.status === 200);
+  assert.equal(ok.length, 1, `${a.status} ${b.status}`);
+  const ficou = ok[0].body.tenant as string;
+  const outro = ficou === "corrida-a" ? "corrida-b" : "corrida-a";
+  for (const t of ["tenants", "produtos", "owner_auth", "tenant_contas", "configuracoes"]) {
+    const n = (sqlite.prepare(`SELECT COUNT(*) as n FROM ${t} WHERE tenant_id = ?`).get(outro) as { n: number }).n;
+    assert.equal(n, 0, `${t} em ${outro}`);
+    const antigo = (sqlite.prepare(`SELECT COUNT(*) as n FROM ${t} WHERE tenant_id = ?`).get(loja.tenant) as { n: number }).n;
+    assert.equal(antigo, 0, `${t} no endereço antigo`);
+  }
+});
+
+test("confirmar pedido: sem a coluna da migração não baixa o estoque (cliques repetidos)", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarLoja(req, "Loja Sem Migração");
+  const produto = await produtoDa(req, loja.tenant);
+  const feito = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(produto, { itens: [{ produto_id: produto, quantidade: 2 }] }), ipNovo());
+  assert.equal(feito.status, 201);
+  const estoque = () => (sqlite.prepare("SELECT stock FROM produtos WHERE id = ?").get(produto) as { stock: number }).stock;
+  const antes = estoque();
+  sqlite.exec("ALTER TABLE pedidos DROP COLUMN estoque_baixado");
+  for (let i = 0; i < 3; i++) {
+    const r = await req("PATCH", `/api/owner/pedidos/${feito.body.pedido.id}/status`, { status: "preparo" }, loja.auth);
+    assert.notEqual(r.status, 200);
+  }
+  assert.equal(estoque(), antes);
+});
+
+test("confirmar pedido: em paralelo, e confirmar x cancelar, baixam/devolvem uma vez só", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarLoja(req, "Loja Paralela");
+  const produto = await produtoDa(req, loja.tenant);
+  const estoque = () => (sqlite.prepare("SELECT stock FROM produtos WHERE id = ?").get(produto) as { stock: number }).stock;
+  const antes = estoque();
+  const feito = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(produto, { itens: [{ produto_id: produto, quantidade: 2 }] }), ipNovo());
+  const id = feito.body.pedido.id;
+  const rajada = await Promise.all(Array.from({ length: 10 }, () =>
+    req("PATCH", `/api/owner/pedidos/${id}/status`, { status: "preparo" }, loja.auth)));
+  assert.equal(rajada.filter((r) => r.status === 200).length, 1);
+  assert.equal(estoque(), antes - 2);
+  const outro = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(produto, { itens: [{ produto_id: produto, quantidade: 3 }] }), ipNovo());
+  await Promise.all([
+    req("PATCH", `/api/owner/pedidos/${outro.body.pedido.id}/status`, { status: "preparo" }, loja.auth),
+    req("PATCH", `/api/owner/pedidos/${outro.body.pedido.id}/status`, { status: "cancelado" }, loja.auth),
+  ]);
+  const final = sqlite.prepare("SELECT status, estoque_baixado FROM pedidos WHERE id = ?").get(outro.body.pedido.id) as { status: string; estoque_baixado: number };
+  const esperado = final.status === "preparo" ? antes - 5 : antes - 2;
+  assert.equal(estoque(), esperado, JSON.stringify(final));
+  assert.notEqual(final.estoque_baixado, 2);
+});
+
+test("pedido público: produto inexistente no fim não revela o estoque dos anteriores", async () => {
+  const { req, sqlite } = setup();
+  await req("GET", "/api/public/produtos"); // o seed do piloto roda no 1º pedido
+  sqlite.prepare("UPDATE produtos SET stock = 7 WHERE id = 12 AND tenant_id = 'default'").run();
+  const respostas = new Set<number>();
+  for (const qtd of [3, 7, 8, 15]) {
+    const r = await req("POST", "/api/public/pedidos", pedido(12, {
+      itens: [{ produto_id: 12, quantidade: qtd }, { produto_id: 999999, quantidade: 1 }],
+    }), ipNovo());
+    respostas.add(r.status);
+  }
+  assert.deepEqual([...respostas], [400]);
+});
+
+test("pedido público: teto de abertos por telefone vale com pedidos em paralelo", async () => {
+  const { req, sqlite } = setup();
+  const telefone = "(81) 96666-1212";
+  const rajada = await Promise.all(Array.from({ length: 12 }, () =>
+    req("POST", "/api/public/pedidos", pedido(12, { telefone }), ipNovo())));
+  const aceitos = rajada.filter((r) => r.status === 201).length;
+  assert.ok(aceitos <= MAX_ABERTOS_POR_TELEFONE, `aceitos: ${aceitos}`);
+  const n = (sqlite.prepare("SELECT COUNT(*) as n FROM pedidos WHERE cliente_telefone = ?").get(telefone) as { n: number }).n;
+  assert.equal(n, aceitos);
 });

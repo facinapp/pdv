@@ -220,6 +220,14 @@ CREATE TABLE IF NOT EXISTS uso_registro (
   PRIMARY KEY (tenant_id, mes, registro_id)
 );
 
+-- Endereços que uma loja deixou ao trocar (routes/auth.ts): ficam
+-- reservados para sempre; a vitrine neles responde 404.
+CREATE TABLE IF NOT EXISTS slugs_antigos (
+  slug TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
 -- Limite de tentativas (core/limite.ts): login por PIN e senha, cadastro e
 -- pedido público. Migração: migrations/0002_seguranca.sql.
 CREATE TABLE IF NOT EXISTS tentativas_login (

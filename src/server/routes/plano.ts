@@ -16,12 +16,19 @@ planoRoutes.get("/api/owner/plano", async (c) => {
 });
 
 /** Comparação em tempo constante para o segredo do suporte. */
-function segredoConfere(esperado: string, recebido: string): boolean {
+export function segredoConfere(esperado: string, recebido: string): boolean {
   const a = new TextEncoder().encode(esperado);
   const b = new TextEncoder().encode(recebido);
   let diff = a.length ^ b.length;
   for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
   return diff === 0;
+}
+
+/** O pedido traz o segredo do suporte (`x-facin-suporte` = FACIN_SUPORTE_TOKEN)? */
+export function pedidoDoSuporte(c: { env?: unknown; req: { header(n: string): string | undefined } }): boolean {
+  const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
+  if (typeof segredo !== "string" || !segredo) return false;
+  return segredoConfere(segredo, c.req.header("x-facin-suporte") ?? "");
 }
 
 /**

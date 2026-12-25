@@ -37,13 +37,13 @@ test("API: seed do piloto carrega cardápio de lanchonete", async () => {
   assert.ok(loja.body.nome);
 });
 
-test("API: pedido público cria PED-N com termo e só baixa estoque quando o dono confirma", async () => {
+test("API: pedido público cria PED-N-XXXXXX com termo e só baixa estoque quando o dono confirma", async () => {
   const { req } = setup();
   const before = await req("/api/owner/produtos");
   const stockAntes = before.body.produtos.find((p: any) => p.id === 1).stock;
   const { res, body } = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
   assert.equal(res.status, 201);
-  assert.equal(body.identifier, "PED-1");
+  assert.match(body.identifier, /^PED-1-[2-9A-HJ-NP-Z]{6}$/);
   assert.equal(body.pedido.status, "aberto");
   assert.equal(body.pedido.total, 18.9);
   assert.equal(body.pix_payload, "");
@@ -55,11 +55,11 @@ test("API: pedido público cria PED-N com termo e só baixa estoque quando o don
   assert.equal(confirma.res.status, 200);
   const after = await req("/api/owner/produtos");
   assert.equal(after.body.produtos.find((p: any) => p.id === 1).stock, stockAntes - 1);
-  const meus = await req("/api/public/meus-pedidos?telefone=(81) 99999-8888&codigo=PED-1");
+  const meus = await req(`/api/public/meus-pedidos?telefone=(81) 99999-8888&codigo=${body.identifier}`);
   assert.equal(meus.body.pedidos.length, 1);
   assert.equal(meus.body.pedidos[0].endereco, undefined);
   assert.equal(meus.body.pedidos[0].observacoes, undefined);
-  const outroTelefone = await req("/api/public/meus-pedidos?telefone=(81) 98888-0000&codigo=PED-1");
+  const outroTelefone = await req(`/api/public/meus-pedidos?telefone=(81) 98888-0000&codigo=${body.identifier}`);
   assert.equal(outroTelefone.body.pedidos.length, 0);
 });
 
@@ -266,10 +266,10 @@ test("guarda: token de conta abre a própria loja e não abre outra", async () =
 });
 
 test("guarda: sessão por PIN do piloto abre rota de dono", async () => {
-  const { req } = setup();
-  const criado = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
+  const { req } = setup({ FACIN_SUPORTE_TOKEN: "segredo-suporte" });
+  const criado = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "123456" }) }, { "x-facin-suporte": "segredo-suporte" });
   assert.equal(criado.res.status, 200);
-  const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
+  const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "123456" }) });
   assert.equal(login.res.status, 200);
   const resumo = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${login.body.token}` });
   assert.equal(resumo.res.status, 200);

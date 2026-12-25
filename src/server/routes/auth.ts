@@ -78,7 +78,8 @@ async function issueToken(tenant: string): Promise<string> {
 const SO_LINHA_SOLTA = "SELECT COUNT(*) as n FROM tenant_plano WHERE tenant_id = ? AND plano = 'gratis'";
 
 /**
- * Endereço em uso: tem linha em `tenants` OU em qualquer tabela com
+ * Endereço em uso: tem linha em `tenants`, é endereço antigo de alguma
+ * loja (`slugs_antigos`) OU tem linha em qualquer tabela com
  * tenant_id (acesso, conta, configurações, produtos, vendas, pedidos,
  * clientes...). Loja antiga criada antes do cadastro (setup de PIN, modo
  * piloto) não tem linha em `tenants`, mas tem dados: continua sendo dela.
@@ -88,6 +89,10 @@ export async function slugOcupado(slug: string): Promise<boolean> {
   if (slug === "default") return true;
   const t = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [slug]);
   if (t) return true;
+  // Endereço que uma loja deixou ao trocar: fica reservado para sempre
+  // (links, QR e cartões antigos nunca abrem a vitrine e o Pix de outra).
+  const antigo = await get<{ slug: string }>("SELECT slug FROM slugs_antigos WHERE slug = ?", [slug]);
+  if (antigo) return true;
   for (const table of TABELAS_TENANT) {
     if (table === "tenant_plano") {
       const total = await get<{ n: number }>("SELECT COUNT(*) as n FROM tenant_plano WHERE tenant_id = ?", [slug]);
@@ -188,30 +193,48 @@ authRoutes.post("/api/auth/google", async (c) => {
   const body = await c.req.json().catch(() => null) as { id_token?: string; nome_loja?: string } | null;
   const claims = await verificarIdTokenGoogle(clientId, String(body?.id_token ?? ""));
   if (!claims) return c.json({ error: "Não consegui confirmar sua conta Google — tente de novo." }, 401);
-  // Liga só pelo google_sub. Um e-mail já cadastrado sem Google pode ter
-  // sido cadastrado por outra pessoa (o cadastro não confirma o e-mail):
-  // entrar nele, ou ligar o Google a ele, daria a loja do atacante para a
-  // vítima, com o atacante ainda entrando pela senha. Nesse caso, 409.
-  const conta = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenant_contas WHERE google_sub = ?", [claims.sub],
+  // Liga só pelo google_sub, e o e-mail do token tem de ser o da conta: um
+  // google_sub plantado antes do deploy (o código antigo gravava o `sub` de
+  // um token sem assinatura em qualquer conta) não abre a loja da vítima
+  // com o Google verdadeiro do atacante. Um e-mail já cadastrado com senha
+  // pode ter sido cadastrado por outra pessoa (o cadastro não confirma o
+  // e-mail): entrar nele, ou ligar o Google a ele, daria a loja do atacante
+  // para a vítima, com o atacante ainda entrando pela senha. Nesse caso, 409.
+  const emailToken = String(claims.email ?? "").trim().toLowerCase();
+  const conta = await get<{ tenant_id: string; email: string }>(
+    "SELECT tenant_id, email FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
   );
   if (conta) {
+    if (String(conta.email ?? "").trim().toLowerCase() !== emailToken) {
+      return c.json({ error: "Esta conta Google não confere com o e-mail da loja. Entre com o e-mail e a senha." }, 409);
+    }
     const token = await issueToken(conta.tenant_id);
     return c.json({ ok: true, token, tenant: conta.tenant_id });
   }
-  const porEmail = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenant_contas WHERE email = ?", [claims.email],
+  const porEmail = await get<{ tenant_id: string; senha_hash: string; google_sub: string }>(
+    "SELECT tenant_id, senha_hash, COALESCE(google_sub, '') AS google_sub FROM tenant_contas WHERE lower(email) = ?", [emailToken],
   );
   if (porEmail) {
-    return c.json({
-      error: "Este e-mail já tem conta com senha. Entre com o e-mail e a senha.",
-    }, 409);
+    if (porEmail.senha_hash || porEmail.google_sub) {
+      return c.json({
+        error: "Este e-mail já tem conta com senha. Entre com o e-mail e a senha.",
+      }, 409);
+    }
+    // Conta sem senha e sem Google (criada pelo Google, com o google_sub
+    // zerado no deploy): o Google confirmou este e-mail; liga e entra.
+    const ligou = await run(
+      "UPDATE tenant_contas SET google_sub = ? WHERE tenant_id = ? AND senha_hash = '' AND COALESCE(google_sub, '') = ''",
+      [claims.sub, porEmail.tenant_id],
+    );
+    if (!ligou.changes) return c.json({ error: "Tente de novo." }, 409);
+    const token = await issueToken(porEmail.tenant_id);
+    return c.json({ ok: true, token, tenant: porEmail.tenant_id });
   }
   // Primeira entrada pelo Google cria a loja: conta como cadastro.
   const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const nome = String(body?.nome_loja ?? claims.nome ?? "").trim() || "Minha loja";
-  const { tenant, created } = await findOrCreateTenantForEmail(claims.email, nome, claims.sub);
+  const { tenant, created } = await findOrCreateTenantForEmail(emailToken, nome, claims.sub);
   const token = await issueToken(tenant);
   return c.json({ ok: true, token, tenant, created }, created ? 201 : 200);
 });
@@ -243,7 +266,17 @@ authRoutes.post("/api/auth/slug", async (c) => {
   // Sobra só o plano grátis solto de uma visita antiga à vitrine: não é de
   // ninguém e bateria na chave primária no meio da troca.
   await run("DELETE FROM tenant_plano WHERE tenant_id = ? AND plano = 'gratis'", [slug]);
-  await run("UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
+  // Primeiro a linha da loja, numa instrução só e só se o endereço ainda não
+  // foi trocado: duas trocas ao mesmo tempo não partem a loja em duas (a
+  // segunda não muda nada e recebe 409). Outro endereço tomado no meio bate
+  // na chave primária: 409.
+  const trocou = await run(
+    "UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ? AND slug_trocado_em = ''",
+    [slug, tenant],
+  ).catch(() => ({ changes: 0 }));
+  if (!trocou.changes) return c.json({ error: "Este endereço já está em uso, ou a troca já foi feita. Atualize a tela." }, 409);
+  // O endereço antigo fica reservado para esta loja, para sempre.
+  await run("INSERT OR IGNORE INTO slugs_antigos (slug, tenant_id) VALUES (?, ?)", [tenant, slug]);
   for (const table of TABELAS_TENANT) {
     await run(`UPDATE ${table} SET tenant_id = ? WHERE tenant_id = ?`, [slug, tenant]);
   }

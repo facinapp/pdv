@@ -6,11 +6,16 @@
  * Pedido público:
  *  - NÃO baixa estoque. O estoque só baixa quando o dono confirma o pedido
  *    (lib/pedidos.ts), então pedidos falsos não seguram nem zeram o estoque.
- *  - Limite só por IP em cada loja (`pub:<loja>:<ip>`, LIMITE_PUBLICO, 10 por
- *    hora), contado ANTES de criar (core `tentar`, atômico). Não há teto
- *    da loja inteira: ele deixava qualquer um travar os pedidos da loja.
+ *  - Limite só por IP em cada loja (`pub:<loja>:<ip>`, LIMITE_PUBLICO, 30 por
+ *    hora, sem dobrar), contado depois de conferir o formulário (erro de
+ *    digitação não conta) e ANTES de ler produto e estoque (core `tentar`,
+ *    atômico). Não há teto da loja inteira: ele deixava qualquer um travar
+ *    os pedidos da loja.
  *  - Teto por pedido (linhas e unidades) e por telefone (pedidos abertos).
- * Acompanhar pedido: código E telefone, com limite por IP (LIMITE_CONSULTA).
+ *  - Não cria cliente nem mensagem "pedido confirmado": isso só acontece
+ *    quando o dono confirma.
+ * Acompanhar pedido: código novo (PED-N-XXXXXX, final aleatório) E telefone,
+ * com limite por IP em cada loja (`consulta:<loja>:<ip>`, LIMITE_CONSULTA).
  * A vitrine não mostra custo nem o estoque exato, só se tem ou não.
  * O Pix é o da própria loja (Ajustes).
  */
@@ -20,9 +25,9 @@ import { tenantId } from "../lib/tenancy.ts";
 import { getSettings, nomeExibido, pixDaLoja, whatsappDaLoja } from "../lib/settings.ts";
 import { buildPixPayload } from "../core/pix.ts";
 import { LIMITE_CONSULTA, LIMITE_PUBLICO, ipDoPedido, mensagemBloqueio, tentar } from "../core/limite.ts";
-import { criarPedido, validarPedidoPublico } from "../lib/pedidos.ts";
+import { criarPedido, validarDadosPedido, validarPedidoPublico } from "../lib/pedidos.ts";
+import { CODIGO_PEDIDO_PUBLICO, CODIGO_PEDIDO_ANTIGO } from "../lib/identifiers.ts";
 import { ensureSeeded } from "../seed.ts";
-import { carregarPedidoFila, gerarFilaParaPedido } from "../lib/lembretes.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
 import { MARCA_PUBLICA } from "../lib/plg-config.ts";
 import { mostrarMarca } from "../lib/plg.ts";
@@ -84,19 +89,25 @@ publicRoutes.get("/api/public/produtos", async (c) => {
   return c.json({ produtos, categorias });
 });
 
-// Acompanhar pedido: só com o código (PED-N) E o telefone do pedido. Só o
-// telefone não lista nada (qualquer um saberia o que a pessoa comprou).
+// Acompanhar pedido: só com o código (PED-N-XXXXXX) E o telefone do pedido.
+// Só o telefone não lista nada (qualquer um saberia o que a pessoa comprou).
 // Devolve só código, tipo, total, status, data e forma de pagamento.
-// Limite por IP (LIMITE_CONSULTA): ninguém varre PED-1…N com um telefone.
+// O final aleatório (30 bits) impede achar o pedido do vizinho sabendo o
+// próprio número; o código antigo (PED-N, sequencial) não vale aqui: o
+// cliente fala com a loja, que continua vendo e cuidando dele no painel.
+// Limite por IP em cada loja (LIMITE_CONSULTA).
 publicRoutes.get("/api/public/meus-pedidos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
-  const espera = await tentar([[`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
+  const espera = await tentar([[`consulta:${tenant}:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const telefone = String(c.req.query("telefone") ?? "");
   const codigo = String(c.req.query("codigo") ?? "").trim().toUpperCase();
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Telefone precisa de DDD." }, 400);
-  if (!/^PED-\d{1,12}$/.test(codigo)) return c.json({ error: "Informe o código do pedido (PED-…)." }, 400);
+  if (CODIGO_PEDIDO_ANTIGO.test(codigo)) {
+    return c.json({ error: "Este código é de um pedido antigo e não pode ser consultado por aqui. Fale com a loja." }, 400);
+  }
+  if (!CODIGO_PEDIDO_PUBLICO.test(codigo)) return c.json({ error: "Informe o código do pedido (PED-…)." }, 400);
   const phone = formatPhoneBR(telefone);
   const pedidos = await query(
     `SELECT identifier, tipo, total, status, created_at, forma_pagamento
@@ -115,14 +126,18 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
     observacoes?: string; forma_pagamento?: string; termo_aceito?: boolean;
     itens?: { produto_id: number; quantidade: number }[];
   } | null;
-  // Conta ANTES de tudo, numa instrução só: pedido recusado também conta,
-  // e uma rajada em paralelo não passa. Só por IP dentro da loja; sem teto
-  // da loja inteira (deixaria qualquer um travar a loja de fora).
-  const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  // Formulário primeiro (sem ler o banco): erro de digitação não conta no
+  // limite de quem divide o IP.
   const invalido = validarPedidoPublico(body.itens);
   if (invalido) return c.json({ error: invalido }, 400);
+  const formulario = validarDadosPedido({ ...body, tipo: body.tipo === "entrega" ? "entrega" : "retirada", termo_aceito: Boolean(body.termo_aceito) } as never);
+  if (formulario) return c.json({ error: formulario.error }, formulario.status as 400);
+  // Conta ANTES de ler produto e estoque, numa instrução só: uma rajada em
+  // paralelo não passa, e o pedido recusado por produto/estoque conta (não
+  // vira oráculo). Só por IP dentro da loja; sem teto da loja inteira.
+  const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await criarPedido({
     tenant,
     nome: body.nome ?? "",
@@ -138,10 +153,6 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
   if (!result.ok) return c.json({ error: result.error }, (result.status ?? 400) as 400);
 
   const shopName = await nomeExibido(tenant, c.env?.FACIN_SHOP_NAME);
-  const pedidoId = Number((result.pedido as { id: number }).id);
-  const apt = await carregarPedidoFila(tenant, pedidoId);
-  if (apt) await gerarFilaParaPedido(tenant, shopName, apt);
-
   const pix = pixDaLoja(await getSettings(tenant), tenant, c.env as Record<string, unknown> | undefined, shopName);
   let pixPayload = "";
   if (pix && (body.forma_pagamento ?? "").toLowerCase() === "pix") {

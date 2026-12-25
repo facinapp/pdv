@@ -10,15 +10,16 @@ import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import {
   requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin,
-  ownerHasPin, criarPinDaConta,
+  ownerHasPin, criarPinDaConta, trocarPin,
 } from "../lib/auth.ts";
+import { pedidoDoSuporte } from "./plano.ts";
 import {
   LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
 import { getSettings, nomeExibido, pixDaLoja } from "../lib/settings.ts";
 import { autorizarNovoProduto, registrarProduto } from "../lib/plg.ts";
 import { criarVenda, cancelarVenda } from "../lib/vendas.ts";
-import { atualizarStatusPedido, getPedido, listPedidos } from "../lib/pedidos.ts";
+import { atualizarStatusPedido, getPedido, listPedidos, PEDIDOS_POR_PAGINA } from "../lib/pedidos.ts";
 import { caixaDoDia, registrarMovimento, resumoDoDia } from "../lib/caixa.ts";
 import { produtosEstoqueBaixo } from "../lib/estoque.ts";
 import { carregarPedidoFila, gerarFilaParaPedido, cancelarFilaPendente } from "../lib/lembretes.ts";
@@ -38,8 +39,9 @@ async function guard(c: Parameters<typeof requireOwner>[0]) {
 
 /* ---------- PIN ---------- */
 
-// Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
-// instalação nova. Uma loja cadastrada só cria o PIN já logada na conta.
+// Sem token, o setup só cria o primeiro PIN do piloto (`default`), e só
+// com o segredo do suporte (x-facin-suporte): sem ele, 404. Uma loja
+// cadastrada só cria o PIN já logada na conta; trocar é /api/owner/pin.
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
@@ -49,15 +51,40 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
     if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
     return c.json({ ok: true });
   }
+  const suporte = pedidoDoSuporte(c);
+  if (!suporte && tenant === "default") {
+    return c.json({ error: "Loja não encontrada. Para criar a sua, faça o cadastro com e-mail e senha." }, 404);
+  }
   if (await ownerHasPin(c, tenant)) {
     return c.json({ error: "PIN já criado para esta loja — entre com o PIN." }, 409);
   }
-  const result = await setupOwnerPin(c, tenant, pin);
-  if (!result.ok) {
-    if (result.status === 409) return c.json({ error: "Entre com a conta da loja para criar o PIN." }, 401);
-    return c.json({ error: result.error }, result.status ?? 400);
+  if (!suporte) {
+    const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM owner_auth WHERE tenant_id = ?", [tenant]);
+    if (existe) return c.json({ error: "Entre com a conta da loja para criar o PIN." }, 401);
   }
+  const result = await setupOwnerPin(c, tenant, pin, suporte);
+  if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
   return c.json({ ok: true });
+});
+
+// Trocar (ou criar) o PIN logado: com PIN já criado, pede o PIN atual ou a
+// senha da conta. Conta as tentativas como o login (PIN de 6 a 8 dígitos).
+// Devolve um token novo: os tokens antigos deixam de valer.
+ownerRoutes.post("/api/owner/pin", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { atual?: string; senha?: string; novo?: string } | null;
+  const chaveConta = `pin:${tenant}`;
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const result = await trocarPin(tenant, {
+    atual: body?.atual ? String(body.atual) : undefined,
+    senha: body?.senha ? String(body.senha) : undefined,
+    novo: String(body?.novo ?? ""),
+  });
+  if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+  await limparTentativas(chaveConta);
+  return c.json({ ok: true, token: result.token, tenant });
 });
 
 ownerRoutes.post("/api/owner/login", async (c) => {
@@ -218,8 +245,9 @@ ownerRoutes.get("/api/owner/pedidos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const status = c.req.query("status");
-  const pedidos = await listPedidos(tenant, status || undefined);
-  return c.json({ pedidos });
+  const antes = Number(c.req.query("antes") ?? 0);
+  const pedidos = await listPedidos(tenant, status || undefined, antes);
+  return c.json({ pedidos, mais: pedidos.length === PEDIDOS_POR_PAGINA });
 });
 
 ownerRoutes.get("/api/owner/pedidos/:id", async (c) => {
@@ -243,6 +271,12 @@ ownerRoutes.patch("/api/owner/pedidos/:id/status", async (c) => {
   });
   if (!result.ok) return c.json({ error: result.error }, 400);
   if (body?.status === "cancelado") await cancelarFilaPendente(tenant, Number(c.req.param("id")));
+  // A mensagem "seu pedido está confirmado" só vai para a fila quando o
+  // dono confirma (o pedido da vitrine não gera mensagem sozinho).
+  if (body?.status === "preparo") {
+    const apt = await carregarPedidoFila(tenant, Number(c.req.param("id")));
+    if (apt) await gerarFilaParaPedido(tenant, await nomeExibido(tenant, c.env?.FACIN_SHOP_NAME), apt);
+  }
   return c.json({ ok: true, pedido: result.pedido });
 });
 

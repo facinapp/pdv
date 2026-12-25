@@ -30,7 +30,7 @@ test("mensagens: {nome} e wa.me com DDD", () => {
   assert.ok(conf.includes("PED-1"));
 });
 
-test("lembretes: pedido gera confirmação na fila; opt-out não gera", async () => {
+test("lembretes: só a confirmação do dono gera a mensagem na fila; opt-out não gera", async () => {
   const { req } = setup();
   const pedido = await req("/api/public/pedidos", {
     method: "POST",
@@ -40,11 +40,22 @@ test("lembretes: pedido gera confirmação na fila; opt-out não gera", async ()
     }),
   });
   assert.equal(pedido.res.status, 201);
+  const codigo1 = pedido.body.identifier as string;
+  // Antes de a loja confirmar: nada de "seu pedido está confirmado" e o
+  // telefone ainda não entrou na lista de clientes.
+  const antes = await req("/api/lembretes");
+  assert.ok(!antes.body.fila.some((i: any) => i.identifier === codigo1));
+  const semCliente = await req("/api/owner/clientes");
+  assert.ok(!semCliente.body.clientes.some((c: any) => c.phone === "(81) 98888-7777"));
+  const confirma = await req(`/api/owner/pedidos/${pedido.body.pedido.id}/status`, {
+    method: "PATCH", body: JSON.stringify({ status: "preparo" }),
+  });
+  assert.equal(confirma.res.status, 200);
   const fila = await req("/api/lembretes");
-  assert.ok(fila.body.fila.some((i: any) => i.identifier === "PED-1" && i.tipo === "confirmacao"));
+  assert.ok(fila.body.fila.some((i: any) => i.identifier === codigo1 && i.tipo === "confirmacao"));
   assert.ok(fila.body.fila[0].whatsapp_link.includes("wa.me"));
 
-  // Opt-out do cliente
+  // Opt-out do cliente (criado na confirmação)
   const clientes = await req("/api/owner/clientes");
   const cliente = clientes.body.clientes.find((c: any) => c.phone === "(81) 98888-7777");
   await req(`/api/owner/clientes/${cliente.id}/opt-out`, {
@@ -58,8 +69,11 @@ test("lembretes: pedido gera confirmação na fila; opt-out não gera", async ()
     }),
   });
   assert.equal(pedido2.res.status, 201);
+  await req(`/api/owner/pedidos/${pedido2.body.pedido.id}/status`, {
+    method: "PATCH", body: JSON.stringify({ status: "preparo" }),
+  });
   const fila2 = await req("/api/lembretes");
-  assert.ok(!fila2.body.fila.some((i: any) => i.identifier === "PED-2"));
+  assert.ok(!fila2.body.fila.some((i: any) => i.identifier === pedido2.body.identifier));
 });
 
 test("mensagens: criar campanha manual com {nome} e marcar enviado", async () => {

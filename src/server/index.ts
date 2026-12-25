@@ -91,6 +91,7 @@ export function createApp(): Hono<Env> {
   app.get("/api/health", async (c) => {
     const migrada = await get("SELECT estoque_baixado FROM pedidos LIMIT 1")
       .then(() => get("SELECT chave FROM tentativas_login LIMIT 1"))
+      .then(() => get("SELECT slug FROM slugs_antigos LIMIT 1"))
       .then(() => true, () => false);
     return c.json({ ok: true, app: "facin-pdv", migracao_seguranca: migrada });
   });

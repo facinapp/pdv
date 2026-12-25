@@ -66,6 +66,7 @@ test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
     }),
   }, auth(token));
   assert.equal(booked.res.status, 201);
+  const codigo = booked.body.identifier as string;
   const slug = await req("/api/auth/slug", {
     method: "POST",
     body: JSON.stringify({ slug: "lanchonete-bairro" }),
@@ -75,9 +76,9 @@ test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
   const soTelefone = await req("/api/public/meus-pedidos?telefone=(81) 99999-1111&tenant=lanchonete-bairro");
   assert.equal(soTelefone.res.status, 400);
   assert.equal(soTelefone.body.pedidos, undefined);
-  const meus = await req("/api/public/meus-pedidos?telefone=(81) 99999-1111&codigo=PED-1&tenant=lanchonete-bairro");
+  const meus = await req(`/api/public/meus-pedidos?telefone=(81) 99999-1111&codigo=${codigo}&tenant=lanchonete-bairro`);
   assert.equal(meus.body.pedidos.length, 1);
-  assert.equal(meus.body.pedidos[0].identifier, "PED-1");
+  assert.equal(meus.body.pedidos[0].identifier, codigo);
   const stale = await req("/api/auth/slug", {
     method: "POST",
     body: JSON.stringify({ slug: "default" }),
