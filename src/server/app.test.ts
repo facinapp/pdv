@@ -49,8 +49,12 @@ test("API: pedido público cria PED-N com termo e baixa estoque", async () => {
   assert.equal(body.pix_payload, "");
   const after = await req("/api/owner/produtos");
   assert.equal(after.body.produtos.find((p: any) => p.id === 1).stock, stockAntes - 1);
-  const meus = await req("/api/public/meus-pedidos?telefone=(81) 99999-8888");
+  const meus = await req("/api/public/meus-pedidos?telefone=(81) 99999-8888&codigo=PED-1");
   assert.equal(meus.body.pedidos.length, 1);
+  assert.equal(meus.body.pedidos[0].endereco, undefined);
+  assert.equal(meus.body.pedidos[0].observacoes, undefined);
+  const outroTelefone = await req("/api/public/meus-pedidos?telefone=(81) 98888-0000&codigo=PED-1");
+  assert.equal(outroTelefone.body.pedidos.length, 0);
 });
 
 test("API: pedido rejeita telefone sem DDD, termo e estoque insuficiente", async () => {

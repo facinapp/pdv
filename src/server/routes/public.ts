@@ -65,17 +65,22 @@ publicRoutes.get("/api/public/produtos", async (c) => {
   return c.json({ produtos, categorias });
 });
 
+// Acompanhar pedido: só com o código (PED-N) E o telefone do pedido. Só o
+// telefone não lista nada (qualquer um saberia o que a pessoa comprou).
+// Devolve só código, tipo, total, status, data e forma de pagamento.
 publicRoutes.get("/api/public/meus-pedidos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const telefone = String(c.req.query("telefone") ?? "");
+  const codigo = String(c.req.query("codigo") ?? "").trim().toUpperCase();
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Telefone precisa de DDD." }, 400);
+  if (!/^PED-\d{1,12}$/.test(codigo)) return c.json({ error: "Informe o código do pedido (PED-…)." }, 400);
   const phone = formatPhoneBR(telefone);
   const pedidos = await query(
     `SELECT identifier, tipo, total, status, created_at, forma_pagamento
-     FROM pedidos WHERE tenant_id = ? AND cliente_telefone = ?
-     ORDER BY created_at DESC LIMIT 50`,
-    [tenant, phone],
+     FROM pedidos WHERE tenant_id = ? AND cliente_telefone = ? AND identifier = ?
+     ORDER BY created_at DESC LIMIT 1`,
+    [tenant, phone, codigo],
   );
   return c.json({ pedidos });
 });
