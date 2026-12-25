@@ -2,13 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono } from "./test-helpers.ts";
 
 function setup() {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
@@ -65,15 +66,19 @@ test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
     }),
   }, auth(token));
   assert.equal(booked.res.status, 201);
+  const codigo = booked.body.identifier as string;
   const slug = await req("/api/auth/slug", {
     method: "POST",
     body: JSON.stringify({ slug: "lanchonete-bairro" }),
   }, { ...auth(token), "x-facin-tenant": tenant });
   assert.equal(slug.res.status, 200);
   assert.equal(slug.body.tenant, "lanchonete-bairro");
-  const meus = await req("/api/public/meus-pedidos?telefone=(81) 99999-1111&tenant=lanchonete-bairro");
+  const soTelefone = await req("/api/public/meus-pedidos?telefone=(81) 99999-1111&tenant=lanchonete-bairro");
+  assert.equal(soTelefone.res.status, 400);
+  assert.equal(soTelefone.body.pedidos, undefined);
+  const meus = await req(`/api/public/meus-pedidos?telefone=(81) 99999-1111&codigo=${codigo}&tenant=lanchonete-bairro`);
   assert.equal(meus.body.pedidos.length, 1);
-  assert.equal(meus.body.pedidos[0].identifier, "PED-1");
+  assert.equal(meus.body.pedidos[0].identifier, codigo);
   const stale = await req("/api/auth/slug", {
     method: "POST",
     body: JSON.stringify({ slug: "default" }),

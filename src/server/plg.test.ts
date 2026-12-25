@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono } from "./test-helpers.ts";
 import { bindDatabase } from "./db.ts";
 import { PLG } from "./lib/plg-config.ts";
 import { lerPlano, resetPlgDdlForTests } from "./lib/plg.ts";
@@ -11,9 +12,9 @@ function setup() {
   const { db, sqlite } = makeTestDb();
   bindDatabase(db);
   const app = createApp();
-  const env = { DB: db as never };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste" };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
@@ -123,10 +124,16 @@ test("plg: plano pago cadastra sem limite e tira a marca", async () => {
     .run("2000-01-01T00:00:00.000Z", "default");
   const travado = await req("/api/owner/produtos", { method: "POST", body: produto("Ainda grátis") });
   assert.equal(travado.res.status, 403);
-  const pago = await req("/api/owner/plano", {
+  // O dono não marca o pago sozinho; quem ativa é o thelinkpays ou o suporte.
+  const peloDono = await req("/api/owner/plano", {
     method: "POST",
     body: JSON.stringify({ plano: "pago", ciclo: "anual" }),
   });
+  assert.equal(peloDono.res.status, 403);
+  const pago = await req("/api/suporte/plano", {
+    method: "POST",
+    body: JSON.stringify({ plano: "pago", ciclo: "anual" }),
+  }, { "x-facin-suporte": "suporte-teste" });
   assert.equal(pago.res.status, 200);
   assert.equal(pago.body.plano.plano, "pago");
   assert.equal(pago.body.plano.ilimitado, true);
@@ -158,7 +165,13 @@ test("plg: tenant A não altera o uso nem a marca do tenant B", async () => {
   const b = await req("/api/owner/plano", undefined, { "x-facin-tenant": "loja-b" });
   assert.equal(a.body.uso, 2);
   assert.equal(b.body.uso, 0);
-  await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) }, { "x-facin-tenant": "loja-a" });
+  sqlite.prepare("INSERT INTO tenants (tenant_id, nome) VALUES ('loja-a', 'Loja A')").run();
+  // Vitrine só responde para loja que existe (linha em `tenants`).
+  sqlite.prepare("INSERT INTO tenants (tenant_id, nome) VALUES ('loja-b', 'Loja B')").run();
+  const ativou = await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) }, {
+    "x-facin-tenant": "loja-a", "x-facin-suporte": "suporte-teste",
+  });
+  assert.equal(ativou.res.status, 200);
   const publicaA = await req("/api/public/loja?tenant=loja-a");
   const publicaB = await req("/api/public/loja?tenant=loja-b");
   assert.equal(publicaA.body.mostrarMarca, false);

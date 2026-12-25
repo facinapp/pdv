@@ -254,6 +254,9 @@ export interface Ajustes {
   endereco: string;
   retorno_dias: number;
   estoque_minimo_padrao: number;
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
 }
 
 export interface Mensagem {

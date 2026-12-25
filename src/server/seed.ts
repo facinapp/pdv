@@ -94,10 +94,3 @@ export async function seedTenant(tenant: string): Promise<void> {
     [tenant],
   );
 }
-
-export async function listProdutos(tenant: string): Promise<unknown[]> {
-  return query(
-    "SELECT * FROM produtos WHERE tenant_id = ? AND ativo = 1 ORDER BY category, name",
-    [tenant],
-  );
-}

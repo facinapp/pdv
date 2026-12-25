@@ -54,11 +54,7 @@ test("plg: D1 que rejeita exec multilinha não derruba /api", async () => {
   await assert.rejects(() => db.exec(PLG_DDL), /várias linhas/);
 
   const app = createApp();
-  const env = {
-    DB: db as never,
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-  };
+  const env = { DB: db as never };
   const pedir = (path: string) => app.request(path, { headers: { "content-type": "application/json" } }, env);
 
   const health = await pedir("/api/health");

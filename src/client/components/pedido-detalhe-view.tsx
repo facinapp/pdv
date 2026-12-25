@@ -58,7 +58,12 @@ export function PedidoDetalheView({ pedidoId }: { pedidoId: number }) {
       <p class="valor font-mono" style={{ fontSize: "1.5rem" }}>{formatBRL(data.total)}</p>
       {acaoErro ? <p class="banner banner-erro" role="alert">{acaoErro}</p> : null}
       <div class="stack">
-        {data.status === "aberto" ? <button type="button" class="btn-primary" disabled={busy} onClick={() => mudar("preparo")}>Começar preparo</button> : null}
+        {data.status === "aberto" ? (
+          <>
+            <p class="meta">Confirmar baixa o estoque e põe a mensagem "pedido confirmado" na fila do WhatsApp. Pedido que você não reconhece, cancele.</p>
+            <button type="button" class="btn-primary" disabled={busy} onClick={() => mudar("preparo")}>Confirmar pedido</button>
+          </>
+        ) : null}
         {data.status === "preparo" ? <button type="button" class="btn-primary" disabled={busy} onClick={() => mudar("pronto")}>Marcar pronto</button> : null}
         {data.status === "pronto" ? <button type="button" class="btn-primary" disabled={busy} onClick={() => mudar("entregue")}>Entregar</button> : null}
         {aberto ? <button type="button" class="btn-secondary" disabled={busy} onClick={() => mudar("cancelado")}>Cancelar pedido</button> : null}

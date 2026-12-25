@@ -1,34 +1,13 @@
-import { useState } from "preact/hooks";
-import { api, mensagemErro, type PlanoPainel } from "../api";
+import { api, type PlanoPainel } from "../api";
 import { useAsync } from "./use-async";
 import { ErrorState } from "./ui/error-state";
 import { Skeleton } from "./ui/skeleton";
 import { UsoPlano } from "./uso-plano";
 import { AssinarThelinkpays, useThelinkpays } from "./assinar-thelinkpays";
 
-export function PlanoView({ onMudou }: { onMudou?: () => void }) {
+export function PlanoView(_props: { onMudou?: () => void }) {
   const tlp = useThelinkpays();
-  const { data, erro, loading, reload, setData } = useAsync("plano", () => api<PlanoPainel>("GET", "/api/owner/plano"));
-  const [erroForm, setErroForm] = useState("");
-  const [ok, setOk] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function salvar(body: Record<string, unknown>, mensagem: string) {
-    setErroForm("");
-    setOk("");
-    setBusy(true);
-    try {
-      const res = await api<{ plano: PlanoPainel }>("POST", "/api/owner/plano", body);
-      setData(res.plano);
-      setOk(mensagem);
-      onMudou?.();
-    } catch (e) {
-      setErroForm(mensagemErro(e, "Não foi possível anotar o plano."));
-    } finally {
-      setBusy(false);
-    }
-  }
-
+  const { data, erro, loading, reload } = useAsync("plano", () => api<PlanoPainel>("GET", "/api/owner/plano"));
   if (loading) return <Skeleton rows={4} />;
   if (erro || !data) return <ErrorState message={erro || "Não foi possível abrir o plano."} onRetry={reload} />;
 
@@ -63,50 +42,10 @@ export function PlanoView({ onMudou }: { onMudou?: () => void }) {
       </div>
       </>)}
 <AssinarThelinkpays estado={tlp} />
-      {erroForm ? <p class="banner banner-erro" role="alert">{erroForm}</p> : null}
-      {ok ? <p class="banner banner-ok">{ok}</p> : null}
 
-      {!tlp?.ligado && (<>
-      {data.plano === "gratis" ? (
-        <div class="duo">
-          <button type="button" class="btn-primary" disabled={busy} onClick={() => salvar({ plano: "pago", ciclo: "mensal" }, "Plano pago anotado, sem cobrança.")}>
-            Anotar mês
-          </button>
-          <button type="button" class="btn-secondary" disabled={busy} onClick={() => salvar({ plano: "pago", ciclo: "anual" }, "Plano pago anual anotado, sem cobrança.")}>
-            Anotar ano
-          </button>
-        </div>
-      ) : (
-        <button type="button" class="btn-secondary" disabled={busy} onClick={() => salvar({ plano: "gratis", ciclo: "" }, "Voltou para o grátis.")}>
-          Voltar ao grátis
-        </button>
-      )}
-
-      <div class="duo">
-        <button
-          type="button"
-          class="choice"
-          disabled={busy}
-          onClick={() => salvar(
-            { usuariosExtras: data.usuariosExtras > 0 ? 0 : 1 },
-            data.usuariosExtras > 0 ? "Usuário extra retirado." : "Usuário extra anotado.",
-          )}
-        >
-          {data.usuariosExtras > 0 ? "Tirar extra" : "Anotar extra"}
-        </button>
-        <button
-          type="button"
-          class="choice"
-          disabled={busy}
-          onClick={() => salvar(
-            { pontosExtras: data.pontosExtras > 0 ? 0 : 1 },
-            data.pontosExtras > 0 ? "Segundo ponto retirado." : "Segundo ponto anotado.",
-          )}
-        >
-          {data.pontosExtras > 0 ? "Tirar ponto" : "2º ponto"}
-        </button>
-      </div>
-      </>)}
+      <p class="meta">
+        O plano pago é ativado pela assinatura no thelinkpays ou pelo suporte do facin. O painel não marca o plano sozinho.
+      </p>
     </section>
   );
 }

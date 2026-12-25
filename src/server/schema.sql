@@ -9,7 +9,8 @@
 --
 -- Status do pedido:
 --   aberto -> preparo -> pronto -> entregue
---   aberto/preparo/pronto -> cancelado (devolve estoque)
+--   aberto/preparo/pronto -> cancelado (devolve o estoque que já baixou)
+-- Pedido da vitrine só baixa estoque quando o dono confirma (-> preparo).
 CREATE TABLE IF NOT EXISTS _meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
@@ -18,7 +19,9 @@ CREATE TABLE IF NOT EXISTS tenants (
   tenant_id TEXT PRIMARY KEY,
   nome TEXT NOT NULL DEFAULT '',
   whatsapp TEXT NOT NULL DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  -- Troca de endereço: uma vez só, antes do plano pago (routes/auth.ts).
+  slug_trocado_em TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS tenant_contas (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,7 +48,11 @@ CREATE TABLE IF NOT EXISTS configuracoes (
   endereco TEXT NOT NULL DEFAULT '',
   retorno_dias INTEGER NOT NULL DEFAULT 30,
   estoque_minimo_padrao INTEGER NOT NULL DEFAULT 5,
-  updated_at TEXT DEFAULT (datetime('now'))
+  updated_at TEXT DEFAULT (datetime('now')),
+  -- Pix da própria loja (FACIN_PIX_* do Worker só vale para o piloto).
+  pix_chave TEXT NOT NULL DEFAULT '',
+  pix_nome TEXT NOT NULL DEFAULT '',
+  pix_cidade TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_configuracoes_tenant ON configuracoes(tenant_id);
 CREATE TABLE IF NOT EXISTS produtos (
@@ -118,7 +125,11 @@ CREATE TABLE IF NOT EXISTS pedidos (
   pix_confirmado INTEGER NOT NULL DEFAULT 0,
   termo_aceito INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now'))
+  updated_at TEXT DEFAULT (datetime('now')),
+  -- 1 = o estoque deste pedido já foi baixado. O pedido da vitrine nasce com
+  -- 0 e só baixa quando o dono confirma (aberto -> preparo). O padrão é 1
+  -- porque os pedidos antigos já baixaram ao serem feitos (lib/pedidos.ts).
+  estoque_baixado INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_pedidos_tenant ON pedidos(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_pedidos_tenant_status ON pedidos(tenant_id, status);
@@ -207,4 +218,21 @@ CREATE TABLE IF NOT EXISTS uso_registro (
   registro_id TEXT NOT NULL,
   created_at TEXT DEFAULT (datetime('now')),
   PRIMARY KEY (tenant_id, mes, registro_id)
+);
+
+-- Endereços que uma loja deixou ao trocar (routes/auth.ts): ficam
+-- reservados para sempre; a vitrine neles responde 404.
+CREATE TABLE IF NOT EXISTS slugs_antigos (
+  slug TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+-- Limite de tentativas (core/limite.ts): login por PIN e senha, cadastro e
+-- pedido público. Migração: migrations/0002_seguranca.sql.
+CREATE TABLE IF NOT EXISTS tentativas_login (
+  chave TEXT PRIMARY KEY,
+  tentativas INTEGER NOT NULL DEFAULT 0,
+  janela_inicio INTEGER NOT NULL DEFAULT 0,
+  bloqueado_ate INTEGER NOT NULL DEFAULT 0
 );

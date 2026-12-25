@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { bindDatabase, d1Database, type Database } from "./db.ts";
+import { bindDatabase, d1Database, get, type Database } from "./db.ts";
 import { ensureSeeded } from "./seed.ts";
 import { resolveTenantId } from "./lib/tenancy.ts";
 import { requireOwner, requireOwnerStrict } from "./lib/auth.ts";
@@ -25,10 +25,12 @@ export type Env = {
     FACIN_PIX_NOME?: string;
     FACIN_PIX_CIDADE?: string;
     FACIN_WHATSAPP?: string;
-    FACIN_OWNER_PIN?: string;
-    FACIN_JWT_SECRET?: string;
-    CF_ACCESS_TEAM_DOMAIN?: string;
-    CF_ACCESS_AUD?: string;
+    /** Client ID do Google (login com Google). Sem ele, as rotas do Google respondem 503. */
+    GOOGLE_CLIENT_ID?: string;
+    /** Segredo do suporte para ativar o plano manualmente (/api/suporte/plano). */
+    FACIN_SUPORTE_TOKEN?: string;
+    THELINKPAYS_URL?: string;
+    THELINKPAYS_SECRET?: string;
   };
   Variables: {
     tenantId: string;
@@ -40,12 +42,10 @@ const ABERTO = [
   "/api/auth/login",
   "/api/auth/cadastro",
   "/api/auth/google",
-  "/api/auth/google/cadastro",
-  "/api/auth/access/token",
-  "/api/auth/access/cadastro",
   "/api/owner/login",
   "/api/owner/setup",
   "/api/owner/status",
+  "/api/suporte/plano",
 ];
 
 export function createApp(): Hono<Env> {
@@ -65,6 +65,10 @@ export function createApp(): Hono<Env> {
     await next();
   });
 
+  // Guarda do dono: TUDO em /api/* exige o token do dono do tenant do
+  // pedido, EXCETO as rotas públicas da vitrine, o status e as entradas de
+  // login/cadastro (e o suporte, que tem segredo próprio). Não há modo
+  // aberto: sem token válido, 401, mesmo sem PIN criado.
   app.use("/api/*", async (c, next) => {
     const path: string = c.req.path || "";
     if (path.startsWith("/api/public/") || ABERTO.includes(path)) {
@@ -82,7 +86,15 @@ export function createApp(): Hono<Env> {
     await next();
   });
 
-  app.get("/api/health", (c) => c.json({ ok: true, app: "facin-pdv" }));
+  // `migracao_seguranca` false = a migrations/0002_seguranca.sql não foi
+  // aplicada neste D1 (login e pedido público respondem 500 até aplicar).
+  app.get("/api/health", async (c) => {
+    const migrada = await get("SELECT estoque_baixado FROM pedidos LIMIT 1")
+      .then(() => get("SELECT chave FROM tentativas_login LIMIT 1"))
+      .then(() => get("SELECT slug FROM slugs_antigos LIMIT 1"))
+      .then(() => true, () => false);
+    return c.json({ ok: true, app: "facin-pdv", migracao_seguranca: migrada });
+  });
   registerPrivacidadeRoute(app as never);
   app.route("/", thelinkpaysRoutes as never);
   app.route("/", planoRoutes);

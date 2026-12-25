@@ -208,7 +208,7 @@ function montar(row: PlanoRow, uso: number, agora: Date): PlanoPainel {
       usuarioExtra: reais(PLG.propostaCentavos.usuarioExtra),
       pontoExtra: reais(PLG.propostaCentavos.pontoExtra),
     },
-    fiscal: "Venda de balcão sem nota fiscal, para MEI.",
+    fiscal: "O facin PDV não emite nota fiscal (NF-e/NFC-e). Venda de balcão sem nota fiscal, para MEI.",
   };
 }
 

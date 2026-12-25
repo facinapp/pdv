@@ -2,14 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono } from "./test-helpers.ts";
 import { renderMensagem, primeiroNome, waMeLink, confirmacaoPedidoMessage } from "../shared/mensagens.ts";
 
 function setup() {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste" };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
@@ -29,7 +30,7 @@ test("mensagens: {nome} e wa.me com DDD", () => {
   assert.ok(conf.includes("PED-1"));
 });
 
-test("lembretes: pedido gera confirmação na fila; opt-out não gera", async () => {
+test("lembretes: só a confirmação do dono gera a mensagem na fila; opt-out não gera", async () => {
   const { req } = setup();
   const pedido = await req("/api/public/pedidos", {
     method: "POST",
@@ -39,11 +40,22 @@ test("lembretes: pedido gera confirmação na fila; opt-out não gera", async ()
     }),
   });
   assert.equal(pedido.res.status, 201);
+  const codigo1 = pedido.body.identifier as string;
+  // Antes de a loja confirmar: nada de "seu pedido está confirmado" e o
+  // telefone ainda não entrou na lista de clientes.
+  const antes = await req("/api/lembretes");
+  assert.ok(!antes.body.fila.some((i: any) => i.identifier === codigo1));
+  const semCliente = await req("/api/owner/clientes");
+  assert.ok(!semCliente.body.clientes.some((c: any) => c.phone === "(81) 98888-7777"));
+  const confirma = await req(`/api/owner/pedidos/${pedido.body.pedido.id}/status`, {
+    method: "PATCH", body: JSON.stringify({ status: "preparo" }),
+  });
+  assert.equal(confirma.res.status, 200);
   const fila = await req("/api/lembretes");
-  assert.ok(fila.body.fila.some((i: any) => i.identifier === "PED-1" && i.tipo === "confirmacao"));
+  assert.ok(fila.body.fila.some((i: any) => i.identifier === codigo1 && i.tipo === "confirmacao"));
   assert.ok(fila.body.fila[0].whatsapp_link.includes("wa.me"));
 
-  // Opt-out do cliente
+  // Opt-out do cliente (criado na confirmação)
   const clientes = await req("/api/owner/clientes");
   const cliente = clientes.body.clientes.find((c: any) => c.phone === "(81) 98888-7777");
   await req(`/api/owner/clientes/${cliente.id}/opt-out`, {
@@ -57,8 +69,11 @@ test("lembretes: pedido gera confirmação na fila; opt-out não gera", async ()
     }),
   });
   assert.equal(pedido2.res.status, 201);
+  await req(`/api/owner/pedidos/${pedido2.body.pedido.id}/status`, {
+    method: "PATCH", body: JSON.stringify({ status: "preparo" }),
+  });
   const fila2 = await req("/api/lembretes");
-  assert.ok(!fila2.body.fila.some((i: any) => i.identifier === "PED-2"));
+  assert.ok(!fila2.body.fila.some((i: any) => i.identifier === pedido2.body.identifier));
 });
 
 test("mensagens: criar campanha manual com {nome} e marcar enviado", async () => {
@@ -80,7 +95,7 @@ test("mensagens: criar campanha manual com {nome} e marcar enviado", async () =>
 
 test("retencao: lista hora de voltar respeita retorno_dias e opt-out", async () => {
   const { req } = setup();
-  const plano = await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) });
+  const plano = await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) }, { "x-facin-suporte": "suporte-teste" });
   assert.equal(plano.res.status, 200);
   const lista = await req("/api/retencao/retorno");
   assert.equal(lista.res.status, 200);

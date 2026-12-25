@@ -13,7 +13,8 @@ interface Produto {
   description: string;
   category: string;
   price: number;
-  stock: number;
+  /** A vitrine só diz se tem; o estoque exato fica no painel do dono. */
+  disponivel: boolean;
 }
 
 interface CartItem {
@@ -25,6 +26,9 @@ function slugFromPath(): string {
   const m = /^\/p\/([a-z0-9][a-z0-9_-]{0,63})\/?$/.exec(window.location.pathname);
   return m?.[1] ?? "default";
 }
+
+/** Teto por produto no pedido público (igual a MAX_QTD_POR_PRODUTO do servidor). */
+const MAX_QTD_POR_PRODUTO = 20;
 
 export function Vitrine() {
   const slug = slugFromPath();
@@ -101,7 +105,8 @@ export function Vitrine() {
     setCart((prev) => {
       const found = prev.find((i) => i.produto.id === produto.id);
       if (found) {
-        if (found.quantidade >= produto.stock) return prev;
+        // Teto do pedido público (o servidor confere de novo: lib/pedidos.ts).
+        if (found.quantidade >= MAX_QTD_POR_PRODUTO) return prev;
         return prev.map((i) => i.produto.id === produto.id ? { ...i, quantidade: i.quantidade + 1 } : i);
       }
       return [...prev, { produto, quantidade: 1 }];
@@ -161,7 +166,7 @@ export function Vitrine() {
         <h1 style={{ fontSize: 24, margin: "16px 0 8px" }}>Pedido enviado</h1>
         <p style={{ color: "#4A4640" }}>
           Seu pedido <span class="font-mono" style={{ fontWeight: 700 }}>{pedidoId}</span> chegou na {nome}.
-          Acompanhe pelo telefone cadastrado.
+          A loja confirma o pedido e separa os produtos. Acompanhe com este código e o seu telefone.
         </p>
         <button class="btn-primary" style={{ marginTop: 24 }} onClick={() => setPasso("cardapio")}>
           Fazer outro pedido
@@ -262,7 +267,7 @@ export function Vitrine() {
                       <button type="button" class="btn-secondary" style={{ width: 48, height: 48, padding: 0 }} onClick={() => add(p)}>+</button>
                     </div>
                   ) : (
-                    <button type="button" class="btn-secondary" style={{ width: 48, height: 48, padding: 0, flexShrink: 0 }} onClick={() => add(p)} disabled={p.stock <= 0}>
+                    <button type="button" class="btn-secondary" style={{ width: 48, height: 48, padding: 0, flexShrink: 0 }} onClick={() => add(p)} disabled={!p.disponivel}>
                       +
                     </button>
                   )}

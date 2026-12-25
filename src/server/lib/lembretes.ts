@@ -25,7 +25,7 @@ export async function carregarPedidoFila(tenant: string, pedidoId: number) {
     `SELECT p.id, p.identifier, p.cliente_id, p.cliente_nome, p.cliente_telefone,
             p.total, p.tipo, p.status, COALESCE(c.nao_receber_whatsapp, 0) as nao_receber_whatsapp
      FROM pedidos p
-     LEFT JOIN clientes c ON c.id = p.cliente_id
+     LEFT JOIN clientes c ON c.id = p.cliente_id AND c.tenant_id = p.tenant_id
      WHERE p.id = ? AND p.tenant_id = ?`,
     [pedidoId, tenant],
   );
@@ -81,7 +81,7 @@ export async function listarFila(tenant: string): Promise<FilaItem[]> {
     `SELECT f.id, f.pedido_id, f.tipo, f.janela_min, f.mensagem, f.enviar_apos, f.status,
             p.identifier, p.cliente_id, p.cliente_nome, p.cliente_telefone
      FROM lembretes_fila f
-     JOIN pedidos p ON p.id = f.pedido_id
+     JOIN pedidos p ON p.id = f.pedido_id AND p.tenant_id = f.tenant_id
      WHERE f.tenant_id = ? AND f.status IN ('pendente', 'enviado')
      ORDER BY f.enviar_apos ASC, f.id ASC`,
     [tenant],

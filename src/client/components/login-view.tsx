@@ -4,7 +4,6 @@ import { api, mensagemErro, setToken } from "../api";
 
 interface Props {
   hasPin: boolean;
-  accessConfigured: boolean;
   shopName: string;
   aviso?: string;
   onDone: () => void;
@@ -12,7 +11,7 @@ interface Props {
 
 type Modo = "conta" | "pin" | "cadastro" | "recuperar";
 
-export function LoginView({ hasPin, accessConfigured, shopName, aviso, onDone }: Props) {
+export function LoginView({ hasPin, shopName, aviso, onDone }: Props) {
   const [modo, setModo] = useState<Modo>(hasPin ? "pin" : "conta");
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
@@ -57,7 +56,12 @@ export function LoginView({ hasPin, accessConfigured, shopName, aviso, onDone }:
     setErro("");
     setLoading(true);
     try {
-      if (!hasPin) await api("POST", "/api/owner/setup", { pin });
+      // Sem PIN criado, o PIN não é criado por aqui: o dono entra com a
+      // conta e cria o PIN em Ajustes (o piloto, pelo suporte).
+      if (!hasPin) {
+        setErro("Esta loja ainda não tem PIN. Entre com a conta e crie o PIN em Ajustes.");
+        return;
+      }
       const res = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
       setToken(res.token, res.tenant);
       onDone();
@@ -151,7 +155,7 @@ export function LoginView({ hasPin, accessConfigured, shopName, aviso, onDone }:
               <p class="meta">
                 {hasPin
                   ? "O PIN abre o painel desta loja neste celular."
-                  : "De 4 a 8 dígitos. Só na primeira vez. Depois o PIN fecha a porta."}
+                  : "Esta loja ainda não tem PIN: entre com a conta e crie o PIN (6 a 8 dígitos) em Ajustes."}
               </p>
               <div>
                 <label class="label">PIN</label>
@@ -167,17 +171,13 @@ export function LoginView({ hasPin, accessConfigured, shopName, aviso, onDone }:
               </div>
               {erro ? <p class="banner banner-erro" role="alert">{erro}</p> : null}
               <button type="button" class="btn-primary" disabled={loading || pin.length < 4} onClick={entrarPin}>
-                {loading ? "Entrando…" : hasPin ? "Entrar com o PIN" : "Criar PIN e entrar"}
+                {loading ? "Entrando…" : "Entrar com o PIN"}
               </button>
               <button type="button" class="linkish" onClick={() => { setErro(""); setModo("recuperar"); }}>
                 Esqueci a senha da conta
               </button>
             </section>
           )}
-
-          {!hasPin && !accessConfigured ? (
-            <button type="button" class="linkish" onClick={onDone}>Abrir a loja</button>
-          ) : null}
         </>
       )}
     </div>
